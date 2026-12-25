@@ -150,11 +150,19 @@ namespace SwAiAddin
             var view = string.IsNullOrWhiteSpace(request.view_name) ? null : GetCurrentDrawingView(drawing, request.view_name.Trim());
             if (view != null)
             {
-                drawing.ActivateView(view.GetName2());
+                if (!drawing.ActivateView(view.GetName2()))
+                {
+                    throw new ApiException(ErrorCodes.SelectionFailed, "无法激活指定视图来添加记号，请重新扫描视图。", "ActivateView returned false.", 400);
+                }
             }
 
             doc.ClearSelection2(true);
-            Note created;
+            var knownAnnotationItems = ((IModelDoc2)drawing).Extension.GetAnnotations() as object[] ?? Array.Empty<object>();
+            var knownAnnotations = new HashSet<string>(knownAnnotationItems.OfType<IAnnotation>().Select(item => item.GetName()).Where(name => name != null), StringComparer.OrdinalIgnoreCase);
+            IView activeView = string.IsNullOrEmpty(request.view_name) ? null : view;
+            var activeItems = activeView == null ? Array.Empty<object>() : activeView.GetAnnotations() as object[] ?? Array.Empty<object>();
+            var knownNotes = new HashSet<string>(activeItems.OfType<IAnnotation>().Select(item => item.GetName()).Where(name => name != null), StringComparer.OrdinalIgnoreCase);
+            Note created = null;
             var beforeBalloonCount = ReadDrawingBalloons(doc).Count;
             if (kind == "balloon")
             {
@@ -171,7 +179,6 @@ namespace SwAiAddin
 
                 drawing.InsertNewNote2(text, string.Empty, true, false, 0, 0, request.angle_deg * DegToRad, MapBalloonStyle(balloonStyle), (short)swBalloonFit_e.swBF_5Chars, 0, 0);
                 doc.EditRebuild3();
-                created = DrawingNotes(drawing).LastOrDefault(note => note.IsBomBalloon() && string.Equals(note.GetText() ?? string.Empty, text, StringComparison.Ordinal));
             }
             else
             {
@@ -179,24 +186,27 @@ namespace SwAiAddin
             }
 
             doc.EditRebuild3();
-            var notes = DrawingNotes(drawing).ToList();
+            var drawingNotes = DrawingNotes(drawing).ToList();
+            var newNotes = drawingNotes.Where(note => !knownAnnotations.Contains(note.GetName())).ToList();
+            var activeNotes = activeView == null || created != null ? Array.Empty<Note>() : (activeView.GetAnnotations() as object[] ?? Array.Empty<object>()).OfType<Note>().Where(note => !knownNotes.Contains(note.GetName())).ToArray();
             if (created == null)
             {
-                created = notes.LastOrDefault(note => string.Equals(note.GetText()?.Replace("\r\n", "\n") ?? string.Empty, text, StringComparison.Ordinal));
-                if (created == null)
-                {
-                    throw DrawingFailure("备注未创建，请检查当前图纸、字体及定位。", "No matching Note returned by the drawing.");
-                }
+                created = newNotes.LastOrDefault();
+            }
+
+            if (created == null)
+            {
+                created = activeNotes.FirstOrDefault(note => !knownNotes.Contains(note.GetName()));
+            }
+
+            if (created == null || (view != null && kind == "balloon" && activeNotes.All(note => !string.Equals(note.GetName(), created.GetName(), StringComparison.OrdinalIgnoreCase))))
+            {
+                throw DrawingFailure("备注未创建，请检查当前图纸、视图、文字和定位。", "No new Note was found in the drawing annotations. Existing notes=" + knownAnnotations.Count + " new drawing notes=" + newNotes.Count + " active view notes=" + activeNotes.Length + " balloons before=" + beforeBalloonCount + " after=" + ReadDrawingBalloons(doc).Count + " view=" + (view == null ? "null" : view.GetName2()));
             }
 
             if (kind == "balloon" && ReadDrawingBalloons(doc).Count <= beforeBalloonCount)
             {
                 throw DrawingFailure("工程图球标没有增加，请检查当前视图和样式。", "BOM balloon count did not increase.");
-            }
-
-            if (notes.All(note => !ReferenceEquals(note, created)))
-            {
-                throw DrawingFailure("新备注未出现在工程图特征中。", "Created note is not in the drawing feature tree.");
             }
 
             FinishDrawingEdit(doc);
@@ -217,9 +227,11 @@ namespace SwAiAddin
             var feature = ((IModelDoc2)drawing).FirstFeature() as IFeature;
             while (feature != null)
             {
-                if (string.Equals(feature.GetTypeName2(), "Note", StringComparison.OrdinalIgnoreCase))
+                var featureType = feature.GetTypeName2();
+                if (string.Equals(featureType, "Note", StringComparison.OrdinalIgnoreCase) || string.Equals(featureType, "BomBalloon", StringComparison.OrdinalIgnoreCase))
                 {
-                    var note = feature.GetSpecificFeature2() as Note;
+                    var specific = feature.GetSpecificFeature2();
+                    var note = specific as Note;
                     if (note != null)
                     {
                         notes.Add(note);

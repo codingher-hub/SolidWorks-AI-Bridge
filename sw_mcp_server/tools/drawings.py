@@ -7,6 +7,7 @@ from bridge import MODEL_TIMEOUT, QUERY_TIMEOUT, _log
 from validators import _ensure_finite, _ensure_positive
 
 _ORIENTS = {"front", "back", "top", "bottom", "left", "right", "isometric"}
+_LAYOUTS = {"three_views", "isometric", "projective"}
 _FORMATS = {"part": {"step", "stp", "stl"}, "assembly": {"step", "stp"}, "drawing": {"pdf", "dxf"}}
 
 
@@ -53,7 +54,7 @@ def create_drawing_views(
     view_y_mm: float = 0.0,
 ) -> dict[str, Any]:
     """在活动工程图生成视图，可指定比例；无图纸时新建。默认创建第一角三视图。指定模型路径需先保存。"""
-    chosen_layout = _choice(layout, {"three_views", "isometric", "projected"}, "layout")
+    chosen_layout = _choice(layout, _LAYOUTS, "layout")
     chosen_projection = _choice(projection, {"first_angle", "third_angle"}, "projection")
     chosen_orientation = _choice(view_orientation, _ORIENTS, "view_orientation")
     numerator = _ensure_positive(scale_numerator, "scale_numerator", 10000.0)

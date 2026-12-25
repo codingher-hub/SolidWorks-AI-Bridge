@@ -122,9 +122,10 @@ namespace SwAiAddin
                     }
 
                     var sheetCount = ((IDrawingDoc)active).GetSheetCount();
-                    if (!pdfData.SetSheets((int)swExportDataSheetsToExport_e.swExportData_ExportAllSheets, null))
+                    var selectedPdfSheets = pdfData.SetSheets((int)swExportDataSheetsToExport_e.swExportData_ExportAllSheets, null);
+                    if (!selectedPdfSheets && pdfData.GetWhichSheets() != (int)swExportDataSheetsToExport_e.swExportData_ExportAllSheets)
                     {
-                        throw DrawingFailure("无法设置 PDF 输出图纸范围。", "SetSheets(ExportAllSheets) returned false. sheet_count=" + sheetCount);
+                        throw DrawingFailure("无法设置 PDF 输出图纸范围。", "SetSheets(ExportAllSheets) returned false. sheet_count=" + sheetCount + " configured=" + pdfData.GetWhichSheets());
                     }
 
                     pdfData.ExportAs3D = false;

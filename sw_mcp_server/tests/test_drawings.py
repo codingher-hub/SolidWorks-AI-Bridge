@@ -56,6 +56,7 @@ class DrawingToolTests(unittest.TestCase):
             {"view_orientation": "rear"},
             {"scale_numerator": 0},
             {"scale_denominator": -1},
+            {"layout": "projected"},
             {"scale_numerator": math.nan},
             {"scale_denominator": math.inf},
             {"view_x_mm": math.inf},
@@ -261,6 +262,18 @@ class DrawingToolTests(unittest.TestCase):
         )
         with self.assertRaises(ValueError):
             server.export_drawing_dxf(r"C:\Exports\drawing.pdf")
+
+    @patch("bridge.call_sw")
+    def test_three_view_layouts_and_scale_forwarded(self, call_sw):
+        for layout in ("three_views", "isometric", "projective"):
+            for projection in ("first_angle", "third_angle"):
+                with self.subTest(layout=layout, projection=projection):
+                    server.create_drawing_views(layout=layout, projection=projection, scale_numerator=2, scale_denominator=1)
+                    payload = call_sw.call_args.args[1]
+                    self.assertEqual(payload["layout"], layout)
+                    self.assertEqual(payload["projection"], projection)
+                    self.assertEqual(payload["scale_numerator"], 2)
+                    self.assertEqual(payload["scale_denominator"], 1)
 
     @patch("bridge.call_sw")
     def test_every_drawing_tool_propagates_bridge_errors(self, call_sw):

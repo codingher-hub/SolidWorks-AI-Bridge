@@ -137,7 +137,7 @@ namespace SwAiAddin
                     var densityForBody = explicitDensity ? density : massProperty.Density;
                     if (!explicitDensity)
                     {
-                        if (bodies.Length == 1 && !body.HasMaterialPropertyValues())
+                        if (!body.HasMaterialPropertyValues())
                         {
                             densityForBody = massProperty.Density;
                             if (!(densityForBody > 0.0) || double.IsNaN(densityForBody) || double.IsInfinity(densityForBody))
@@ -147,18 +147,7 @@ namespace SwAiAddin
                         }
                         else
                         {
-                            var bodyProbe = body.GetMassProperties(1.0) as double[];
-                            var sourceMassProbe = body.GetMassProperties(0.0) as double[];
-                            if (bodyProbe == null || sourceMassProbe == null || bodyProbe.Length < 6 || sourceMassProbe.Length < 6 ||
-                                bodyProbe[3] <= 0.0 || sourceMassProbe[5] <= 0.0 || Math.Abs(bodyProbe[3] - sourceMassProbe[3]) > 1e-12)
-                            {
-                                throw new ApiException(ErrorCodes.FeatureCreateFailed, "SolidWorks 无法读取分实体材料密度，请检查实体材料或明确提供 density_kg_m3。", "Body material probe did not produce a finite positive density.", 500);
-                            }
-                            densityForBody = sourceMassProbe[5] / sourceMassProbe[3];
-                            if ((densityForBody < MToMm || densityForBody > 100000.0) || double.IsNaN(densityForBody) || double.IsInfinity(densityForBody))
-                            {
-                                throw new ApiException(ErrorCodes.FeatureCreateFailed, "SolidWorks 返回的分实体材料密度异常，请检查实体材料或明确提供 density_kg_m3。", "Body material density was outside 1 to 100000 kg/m^3.", 500);
-                            }
+                            throw EngineeringArgument("当前存在单独设置材料或密度的实体；本接口只读取统一材质密度的零件，请统一实体材料或明确提供 density_kg_m3。");
                         }
                     }
 
@@ -224,8 +213,11 @@ namespace SwAiAddin
                 tensor[4] += properties[7] + shift * (dx * dx + dz * dz);
                 tensor[8] += properties[8] + shift * (dx * dx + dy * dy);
                 tensor[1] += properties[9] - shift * dx * dy;
-                tensor[2] += properties[11] - shift * dx * dz;
-                tensor[5] += properties[10] - shift * dy * dz;
+                tensor[3] += properties[9] - shift * dx * dy;
+                tensor[2] += properties[10] - shift * dx * dz;
+                tensor[6] += properties[10] - shift * dx * dz;
+                tensor[5] += properties[11] - shift * dy * dz;
+                tensor[7] += properties[11] - shift * dy * dz;
             }
 
             var symmetryError = Math.Max(Math.Max(Math.Abs(tensor[1] - tensor[3]), Math.Abs(tensor[2] - tensor[6])), Math.Abs(tensor[5] - tensor[7]));

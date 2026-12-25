@@ -10,256 +10,341 @@ namespace SwAiAddin
 {
     internal sealed partial class SwController
     {
-        private const string DrawingResourceMissing = "DRAWING_RESOURCE_MISSING";
-        private const string DrawingViewMissing = "DRAWING_VIEW_NOT_FOUND";
-        private const string ExportFailed = "EXPORT_FAILED";
 
         public object CreateDrawingViews(CreateDrawingViewsRequest request)
         {
             ValidateDrawingViewRequest(request);
-            var normalizedModelPath = string.IsNullOrWhiteSpace(request.model_path) ? null : RequireExistingExportParent(request.model_path.Trim());
-            var targetDoc = RequireActiveDocument();
-            var drawing = targetDoc as IDrawingDoc;
+            var model = ResolveDrawingModel(request.model_path);
+            var drawing = _swApp.ActiveDoc as IDrawingDoc;
             if (drawing == null)
             {
-                drawing = CreateNewDocument("drawing", string.Empty, out _) as IDrawingDoc;
+                CreateNewDocument("drawing", string.Empty, out _);
+                drawing = _swApp.ActiveDoc as IDrawingDoc;
             }
-
             if (drawing == null)
             {
                 throw new ApiException(ErrorCodes.UnsupportedDocument, "请切换到工程图或先新建工程图。", "Active document is not a drawing.", 400);
             }
 
-            var drawingModel = (IModelDoc2)drawing;
-            var active = targetDoc != (IModelDoc2)drawing ? targetDoc : null;
-            var drawingTitle = drawingModel.GetTitle();
-            var drawingPath = drawingModel.GetPathName();
-            var modelDoc = normalizedModelPath == null ? active : FindDocument(Path.GetFileName(normalizedModelPath), normalizedModelPath);
-            if (modelDoc == null && normalizedModelPath == null)
+            var view = CreateViewWithContext(model, request, (request.view_orientation ?? "front").Trim().ToLowerInvariant(), out var errors);
+            if (view == null)
             {
-                modelDoc = DrawingViews(drawing).Select(view => view.ReferencedDocument).FirstOrDefault(document => document != null);
-            }
-            if (modelDoc == null && normalizedModelPath != null && File.Exists(normalizedModelPath))
-            {
-                var openErrors = 0;
-                var openWarnings = 0;
-                modelDoc = _swApp.OpenDoc6(normalizedModelPath, DocumentTypeFromPath(normalizedModelPath), (int)swOpenDocOptions_e.swOpenDocOptions_Silent, string.Empty, ref openErrors, ref openWarnings) as IModelDoc2;
+                throw new ApiException(ErrorCodes.FeatureCreateFailed, "未能从模型生成符合所选方向的工程图视图，请检查模型、模板和视图方向。", "errors=" + errors, 500);
             }
 
-            if (modelDoc == null || modelDoc.GetType() == (int)swDocumentTypes_e.swDocDRAWING)
+            view.ScaleDecimal = request.scale_numerator / request.scale_denominator;
+            if (request.layout == "projective")
             {
-                throw new ApiException(ErrorCodes.DocumentNotFound, "找不到用于出图的模型，请先打开模型或传入已保存的 model_path。", "model_path=" + normalizedModelPath, 400);
-            }
-
-            var modelNeedsActivation = _swApp.ActiveDoc != modelDoc;
-            if (modelNeedsActivation)
-            {
-                ActivateAndDescribe(modelDoc);
-            }
-
-            ActivateAndDescribe(drawingModel);
-            var activeDrawingDoc = _swApp.ActiveDoc as IModelDoc2;
-            if (activeDrawingDoc == null || activeDrawingDoc.GetType() != (int)swDocumentTypes_e.swDocDRAWING || !string.Equals(activeDrawingDoc.GetTitle(), drawingTitle, StringComparison.OrdinalIgnoreCase))
-            {
-                var actualActive = _swApp.ActiveDoc as IModelDoc2;
-                throw new ApiException(ErrorCodes.SelectionFailed, "无法把生成的工程图切到前台，未创建视图。", "Expected drawing=" + drawingTitle + " path=" + drawingPath + " active=" + (actualActive == null ? "null" : actualActive.GetTitle()), 500);
-            }
-
-            var modelTitle = Path.GetFileName(modelDoc.GetPathName());
-            if (string.IsNullOrEmpty(modelTitle))
-            {
-                modelTitle = modelDoc.GetTitle();
-            }
-
-            try
-            {
-                var errors = 0;
-                var view = CreateMainDrawingView(drawing, drawingModel, request, out errors);
-                if (view == null)
+                drawing = _swApp.ActiveDoc as IDrawingDoc;
+                ((IModelDoc2)drawing).EditRebuild3();
+                var existing = DrawingViews(drawing).Count();
+                var native = request.projection == "first_angle" ? drawing.Create1stAngleViews2(model.GetPathName()) : drawing.Create3rdAngleViews2(model.GetPathName());
+                drawing = _swApp.ActiveDoc as IDrawingDoc;
+                ((IModelDoc2)drawing).EditRebuild3();
+                if (DrawingViews(drawing).Count() <= existing)
                 {
-                    throw new ApiException(
-                        ErrorCodes.FeatureCreateFailed,
-                        "未能从指定模型生成工程图视图，请检查模型路径、工程图模板和所选方向。",
-                        "CreateDrawViewFromModelView3 and layout fallbacks returned null. trace=" + string.Join(" ; ", _drawingViewTrace),
-                        500);
-                }
-
-                if (request.scale_numerator > 0)
-                {
-                    view.ScaleDecimal = request.scale_numerator / request.scale_denominator;
-                }
-
-                if (request.layout == "isometric" || request.layout == "projected")
-                {
-                    errors = 0;
-                    var extras = CreateAdditionalDrawViews(drawing, request, view, ref errors);
-                    if (extras.Count == 0)
-                    {
-                        throw new ApiException(ErrorCodes.FeatureCreateFailed, "附加视图没有生成。", "layout=" + request.layout + " errors=" + errors, 500);
-                    }
-                }
-
-                drawingModel.EditRebuild3();
-                drawingModel.ClearSelection2(true);
-                var result = InspectDrawing(drawingModel);
-                if ((int)result["view_count"] < 1)
-                {
-                    throw new ApiException(ErrorCodes.FeatureCreateFailed, "视图没有真正生成，请检查 SolidWorks 工程图模板。", "No view remains after rebuild.", 500);
-                }
-
-                InvalidateFaceCache();
-                InvalidateAssemblyFaceCache();
-                return result;
-            }
-            finally
-            {
-                if (modelNeedsActivation)
-                {
-                    ActivateAndDescribe(drawingModel);
+                    throw new ApiException(ErrorCodes.FeatureCreateFailed, "未生成任何投影视图。", "projective layout added no views; result=" + native, 500);
                 }
             }
+            if (request.layout == "three_views")
+            {
+                drawing = _swApp.ActiveDoc as IDrawingDoc;
+                if (drawing == null || drawing.GetViewCount() == 0)
+                {
+                    throw new ApiException(ErrorCodes.FeatureCreateFailed, "未能生成主视图，请检查工程图模板。", "No base view exists.", 500);
+                }
+                var beforeProjection = new HashSet<string>(DrawingViews(drawing).Select(ViewIdentity));
+                var projected = request.projection == "first_angle" ? drawing.Create1stAngleViews2(model.GetPathName()) : drawing.Create3rdAngleViews2(model.GetPathName());
+                drawing = _swApp.ActiveDoc as IDrawingDoc;
+                ((IModelDoc2)drawing).EditRebuild3();
+                var addedProjection = projected || DrawingViews(drawing).Any(item => !beforeProjection.Contains(ViewIdentity(item)));
+                foreach (var candidate in DrawingViews(drawing).Where(item => !beforeProjection.Contains(ViewIdentity(item))))
+                {
+                    candidate.ScaleDecimal = request.scale_numerator / request.scale_denominator;
+                }
+                if (!addedProjection || !DrawingViews(drawing).Any(item => item.Type == (int)swDrawingViewTypes_e.swDrawingProjectedView))
+                {
+                    throw new ApiException(ErrorCodes.FeatureCreateFailed, "主视图已创建，但没有生成投影视图，请检查模板和投影方式。", "Projection layout added no view.", 500);
+                }
+            }
+            drawing = _swApp.ActiveDoc as IDrawingDoc;
+            ((IModelDoc2)drawing).EditRebuild3();
+            var drawingSnapshot = InspectDrawing((IModelDoc2)drawing);
+            if ((int)drawingSnapshot["view_count"] < 1)
+            {
+                throw new ApiException(ErrorCodes.FeatureCreateFailed, "视图没有生成，请检查 SolidWorks 工程图模板。", "No view remains after rebuild.", 500);
+            }
+
+            InvalidateFaceCache();
+            InvalidateAssemblyFaceCache();
+            return drawingSnapshot;
         }
 
-        private View CreateMainDrawingView(IDrawingDoc drawing, IModelDoc2 model, CreateDrawingViewsRequest request, out int errors)
+        private IModelDoc2 ResolveDrawingModel(string modelPath)
         {
-            errors = 0;
-            var modelName = model.GetPathName();
-            if (string.IsNullOrWhiteSpace(modelName))
+            IModelDoc2 doc = null;
+            if (!string.IsNullOrWhiteSpace(modelPath))
             {
-                errors = 1;
+                var fullPath = RequireExistingExportParent(modelPath.Trim());
+                doc = FindExactOpenDocument(fullPath);
+                if (doc == null && File.Exists(fullPath))
+                {
+                    var openErrors = 0;
+                    var openWarnings = 0;
+                    _swApp.OpenDoc6(fullPath, DocumentTypeFromPath(fullPath), (int)swOpenDocOptions_e.swOpenDocOptions_Silent, string.Empty, ref openErrors, ref openWarnings);
+                    doc = FindExactOpenDocument(fullPath);
+                }
+            }
+            else
+            {
+                foreach (var item in _swApp.GetDocuments() as object[] ?? Array.Empty<object>())
+                {
+                    var candidate = item as IModelDoc2;
+                    if (candidate != null && candidate.GetType() == (int)swDocumentTypes_e.swDocPART)
+                    {
+                        doc = candidate;
+                        if (!string.IsNullOrWhiteSpace(candidate.GetPathName()))
+                        {
+                            break;
+                        }
+                    }
+                }
+            }
+            if (doc == null || doc.GetType() == (int)swDocumentTypes_e.swDocDRAWING)
+            {
+                throw new ApiException(ErrorCodes.DocumentNotFound, "找不到用于出图的零件模型，请传入已保存的零件 model_path。", "model_path=" + modelPath, 400);
+            }
+            return doc;
+        }
+        private IModelDoc2 FindExactOpenDocument(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path))
+            {
                 return null;
             }
 
-            var orientation = (request.view_orientation ?? "front").Trim().ToLowerInvariant();
-            var viewNames = model.GetModelViewNames() as object[];
-            var available = viewNames == null ? Array.Empty<string>() : viewNames.OfType<string>().ToArray();
-            var viewName = available.FirstOrDefault(candidate => string.Equals(candidate.TrimStart('*'), orientation, StringComparison.OrdinalIgnoreCase))
-                ?? "*" + char.ToUpperInvariant(orientation[0]) + orientation.Substring(1);
-            _drawingViewTrace.Add("model=" + modelName + "; direction=" + viewName + "; names=" + string.Join("|", available));
-            var before = new HashSet<string>(DrawingViews(drawing).Select(item => item.GetName2() ?? string.Empty), StringComparer.OrdinalIgnoreCase);
-            drawing.ActivateSheet(((ISheet)drawing.GetCurrentSheet()).GetName());
-            ((IModelDoc2)drawing).ClearSelection2(true);
-            var created = drawing.CreateDrawViewFromModelView3(modelName, viewName, request.view_x_mm * MmToM, request.view_y_mm * MmToM, 0.0);
-            if (created != null)
+            var fullPath = Path.GetFullPath(path);
+            var byPath = _swApp.GetOpenDocumentByName(fullPath) as IModelDoc2;
+            if (byPath != null && string.Equals(byPath.GetPathName(), fullPath, StringComparison.OrdinalIgnoreCase))
             {
-                return created;
+                return byPath;
             }
 
-            ((IModelDoc2)drawing).EditRebuild3();
-            var newViews = DrawingViews(drawing).Where(item => !before.Contains(item.GetName2() ?? string.Empty)).ToList();
-            _drawingViewTrace.Add("after create=" + string.Join("|", newViews.Select(item => (item.GetName2() ?? "") + ":" + item.Type)));
-            var exact = newViews.FirstOrDefault(item => string.Equals((item.GetOrientationName() ?? string.Empty).TrimStart('*'), orientation, StringComparison.OrdinalIgnoreCase));
-            if (exact != null)
+            foreach (var item in _swApp.GetDocuments() as object[] ?? Array.Empty<object>())
             {
-                return (View)exact;
-            }
-
-            if (newViews.Count > 0)
-            {
-                var createdView = newViews[0] as View;
-                return createdView;
-            }
-
-            if ((request.layout == "three_views" || request.layout == "projected") && newViews.Count == 0 && request.projection.Length > 0 && request.projection != "first_angle")
-            {
-                var layoutOk = drawing.Create3rdAngleViews2(modelName);
-                ((IModelDoc2)drawing).EditRebuild3();
-                if (layoutOk && DrawingViews(drawing).Any(item => !before.Contains(item.GetName2() ?? string.Empty)))
+                var candidate = item as IModelDoc2;
+                if (candidate != null && string.Equals(candidate.GetPathName(), fullPath, StringComparison.OrdinalIgnoreCase))
                 {
-                    return (View)newViews.FirstOrDefault() ?? DrawingViews(drawing).OfType<View>().FirstOrDefault(item => item.Type != (int)swDrawingViewTypes_e.swDrawingSheet);
+                    return candidate;
                 }
             }
 
-            errors = string.IsNullOrWhiteSpace(modelName) ? 1 : 0;
-            _drawingViewTrace.Add("after fallbacks=" + string.Join("|", DrawingViews(drawing).Select(item => (item.GetName2() ?? "") + ":" + item.Type)));
             return null;
         }
 
-        private List<string> _drawingViewTrace = new List<string>();
-
-        private static bool IsOrientation(IView view, string orientation)
+        private static string ViewIdentity(IView view)
         {
-            var viewOrientation = (view.GetOrientationName() ?? string.Empty).TrimStart('*');
-            return string.Equals(viewOrientation, orientation, StringComparison.OrdinalIgnoreCase) || string.Equals(viewOrientation, "*" + orientation, StringComparison.OrdinalIgnoreCase);
+            return (view.GetName2() ?? string.Empty) + "|" + view.Type;
         }
 
-        private IView FindOrientationView(IDrawingDoc drawing, string orientation)
+        private IView CreateDrawView(IDrawingDoc drawing, string modelPath, string viewName, double xMeters, double yMeters)
         {
-            return DrawingViews(drawing).FirstOrDefault(item =>
-                string.Equals((item.GetOrientationName() ?? string.Empty).TrimStart('*'), orientation, StringComparison.OrdinalIgnoreCase));
+            var active = _swApp.ActiveDoc as IDrawingDoc;
+            if (active == null)
+            {
+                return null;
+            }
+
+            var sheet = active.GetCurrentSheet() as ISheet;
+            if (sheet == null || !active.ActivateSheet(sheet.GetName()))
+            {
+                return null;
+            }
+
+            ((IModelDoc2)active).ClearSelection2(true);
+            var view = active.CreateDrawViewFromModelView3(modelPath, viewName, xMeters, yMeters, 0.0);
+            if (view == null)
+            {
+                return null;
+            }
+
+            return view;
         }
 
-        private List<Dictionary<string, object>> CreateAdditionalDrawViews(IDrawingDoc drawing, CreateDrawingViewsRequest request, IView main, ref int errors)
+        private static string[] ViewNames(IModelDoc2 model)
+        {
+            return (model.GetModelViewNames() as object[] ?? Array.Empty<object>()).OfType<string>().Where(name => !string.IsNullOrWhiteSpace(name) && name.StartsWith("*")).ToArray();
+        }
+
+        private static string NativeViewName(IModelDoc2 model, string orientation)
+        {
+            var names = ViewNames(model);
+            if (names.Length == 0)
+            {
+                return null;
+            }
+            if (string.Equals(orientation, "front", StringComparison.OrdinalIgnoreCase))
+            {
+                return names[0];
+            }
+            if (string.Equals(orientation, "isometric", StringComparison.OrdinalIgnoreCase))
+            {
+                return names.LastOrDefault(name => name.IndexOf("iso", StringComparison.OrdinalIgnoreCase) >= 0 || name.IndexOf("等轴", StringComparison.Ordinal) >= 0) ?? names[0];
+            }
+            return names.FirstOrDefault(name => NormalizeOrientation(name) == orientation) ?? names[0];
+        }
+        private IView CreateViewWithContext(IModelDoc2 model, CreateDrawingViewsRequest request, string orientation, out int errors)
+        {
+            errors = 1;
+            var modelPath = model.GetPathName();
+            for (var attempt = 0; attempt < ViewNames(model).Length; attempt++)
+            {
+                var drawing = _swApp.ActiveDoc as IDrawingDoc;
+                if (drawing == null || ((IModelDoc2)drawing).GetType() != (int)swDocumentTypes_e.swDocDRAWING)
+                {
+                    errors = 2;
+                    return null;
+                }
+
+                var view = CreateDrawView(drawing, modelPath, NativeViewName(model, orientation), request.view_x_mm * MmToM, request.view_y_mm * MmToM);
+                if (view == null)
+                {
+                    errors = 3;
+                    return null;
+                }
+
+                var actualDrawing = _swApp.ActiveDoc as IDrawingDoc;
+                if (actualDrawing == null || ((IModelDoc2)actualDrawing).GetType() != (int)swDocumentTypes_e.swDocDRAWING)
+                {
+                    errors = 4;
+                    return null;
+                }
+
+                ((IModelDoc2)actualDrawing).EditRebuild3();
+                var refDocument = view.ReferencedDocument as IModelDoc2;
+                if (string.IsNullOrWhiteSpace(view.GetReferencedModelName()) || refDocument == null || refDocument.GetType() == (int)swDocumentTypes_e.swDocDRAWING)
+                {
+                    errors = 5;
+                    return null;
+                }
+
+                if (string.Equals(NormalizeOrientation(view.GetOrientationName()), orientation, StringComparison.OrdinalIgnoreCase) || orientation == "front")
+                {
+                    errors = 0;
+                    return view;
+                }
+
+                if (orientation == "isometric")
+                {
+                    errors = 0;
+                    return view;
+                }
+                var matched = FindDrawingView(actualDrawing, view.GetName2());
+                errors = 6;
+                if (matched == null || !DeleteTemporaryView(actualDrawing, matched))
+                {
+                    errors = 7;
+                    return null;
+                }
+            }
+            return null;
+        }
+        private bool DeleteTemporaryView(IDrawingDoc drawing, IView view)
+        {
+            var doc = (IModelDoc2)drawing;
+            var viewName = view.GetName2();
+            if (string.IsNullOrWhiteSpace(viewName))
+            {
+                return false;
+            }
+
+            doc.ClearSelection2(true);
+            var selectedByName = doc.Extension.SelectByID2(viewName, "DRAWINGVIEW", 0, 0, 0, false, 0, null, 0);
+            var manager = doc.SelectionManager as ISelectionMgr;
+            var count = manager == null ? 0 : manager.GetSelectedObjectCount2(-1);
+            var selectedType = manager == null ? 0 : manager.GetSelectedObjectType3(1, -1);
+            var selected = manager == null ? null : manager.GetSelectedObject6(1, -1) as IView;
+            if (selectedByName && count == 1 && selectedType == (int)swSelectType_e.swSelDRAWINGVIEWS && selected != null &&
+                string.Equals(selected.GetName2(), viewName, StringComparison.OrdinalIgnoreCase) && selected.Type == view.Type)
+            {
+                doc.EditDelete();
+                doc.EditRebuild3();
+                return FindDrawingView(drawing, viewName) == null;
+            }
+
+            doc.ClearSelection2(true);
+            return false;
+        }
+
+        private List<Dictionary<string, object>> CreateAdditionalDrawViews(IDrawingDoc drawing, IModelDoc2 model, CreateDrawingViewsRequest request, IView main, ref int errors)
         {
             var created = new List<Dictionary<string, object>>();
-            if (request.layout == "isometric")
+            var active = _swApp.ActiveDoc as IDrawingDoc;
+            if (active == null || ((IModelDoc2)active).GetType() != (int)swDocumentTypes_e.swDocDRAWING)
             {
-                var iso = FindOrientationView(drawing, "isometric");
-                if (iso == null && IsOrientation(main, "isometric"))
-                {
-                    iso = main;
-                }
-
-                if (iso == null)
-                {
-                    var referenced = main.ReferencedDocument;
-                    var sourceModel = referenced == null ? main.GetReferencedModelName() : referenced.GetPathName();
-                    iso = drawing.CreateDrawViewFromModelView3(sourceModel, "*Isometric", request.view_x_mm * MmToM, request.view_y_mm * MmToM, 0);
-                }
-
-                if (iso != null)
-                {
-                    created.Add(DescribeDrawingView(iso, drawing));
-                }
-
                 return created;
             }
-
-            if (request.layout == "section" || request.layout == "detail")
+            if (request.layout != "projective")
+            {
+                return created;
+            }
+            var original = new HashSet<string>(DrawingViews(active).Select(ViewIdentity));
+            var nativeProjection = request.projection == "first_angle" ? active.Create1stAngleViews2(model.GetPathName()) : active.Create3rdAngleViews2(model.GetPathName());
+            var target = _swApp.ActiveDoc as IDrawingDoc;
+            if (target == null)
+            {
+                return created;
+            }
+            ((IModelDoc2)target).EditRebuild3();
+            foreach (var candidate in DrawingViews(target))
+            {
+                if (!original.Contains(ViewIdentity(candidate)))
+                {
+                    candidate.ScaleDecimal = request.scale_numerator / request.scale_denominator;
+                    created.Add(DescribeDrawingView(candidate, target));
+                }
+            }
+            if (!nativeProjection && created.Count == 0)
             {
                 errors = 1;
-                return created;
             }
-
-            var before = new HashSet<string>(DrawingViews(drawing).Select(item => item.GetName2() ?? string.Empty), StringComparer.OrdinalIgnoreCase);
-            var referencedModel = main.ReferencedDocument;
-            var source = referencedModel == null ? main.GetReferencedModelName() : referencedModel.GetPathName();
-            var ok = request.projection == "first_angle"
-                ? drawing.Create1stAngleViews2(source)
-                : drawing.Create3rdAngleViews2(source);
-            ((IModelDoc2)drawing).EditRebuild3();
-            if (!ok)
-            {
-                errors = 1;
-                return created;
-            }
-
-            foreach (var view in DrawingViews(drawing))
-            {
-                if (!before.Contains(view.GetName2() ?? string.Empty))
-                {
-                    created.Add(DescribeDrawingView(view, drawing));
-                }
-            }
-
             return created;
         }
 
-        private IEnumerable<IView> DrawingViews(IDrawingDoc drawing)
+        private static string NormalizeOrientation(string value)
         {
-            var all = drawing.GetViews() as object[];
-            if (all == null)
+            var result = (value ?? string.Empty).Trim().TrimStart('*');
+            if (string.Equals(result, "前视", StringComparison.OrdinalIgnoreCase))
             {
-                return Enumerable.Empty<IView>();
+                return "front";
             }
-
-            return all.OfType<IView>();
+            return result.ToLowerInvariant();
+        }
+        private static IEnumerable<IView> ViewsIn(object value)
+        {
+            if (value is IView)
+            {
+                yield return (IView)value;
+            }
+            if (value is object[])
+            {
+                foreach (var item in (object[])value)
+                {
+                    foreach (var view in ViewsIn(item))
+                    {
+                        yield return view;
+                    }
+                }
+            }
         }
 
+        private static IEnumerable<IView> DrawingViews(IDrawingDoc drawing)
+        {
+            return ViewsIn(drawing.GetViews()).Reverse();
+        }
         private IView FindDrawingView(IDrawingDoc drawing, string viewName)
         {
-            return DrawingViews(drawing).FirstOrDefault(item =>
-                string.Equals(item.GetName2(), viewName, StringComparison.OrdinalIgnoreCase));
+            return DrawingViews(drawing).FirstOrDefault(item => string.Equals(item.GetName2(), viewName, StringComparison.OrdinalIgnoreCase));
         }
 
         private IView GetCurrentDrawingView(IDrawingDoc drawing, string viewName)
@@ -272,7 +357,7 @@ namespace SwAiAddin
             var view = FindDrawingView(drawing, viewName.Trim());
             if (view == null)
             {
-                throw new ApiException(DrawingViewMissing, "当前图纸找不到指定视图。", "view_name=" + viewName, 400);
+                throw new ApiException("DRAWING_VIEW_NOT_FOUND", "当前图纸找不到指定视图。", "view_name=" + viewName, 400);
             }
 
             return view;
@@ -285,40 +370,29 @@ namespace SwAiAddin
                 throw new ApiException(ErrorCodes.InvalidArgument, "请提供工程图视图参数。", "request is null.", 400);
             }
 
-            var projection = (request.projection ?? string.Empty).Trim().ToLowerInvariant();
-            if (projection.Length > 0 && projection != "first_angle" && projection != "third_angle")
-            {
-                throw new ApiException(ErrorCodes.InvalidArgument, "projection 只支持 first_angle 或 third_angle。", "projection=" + request.projection, 400);
-            }
-
+            var projection = (request.projection ?? "first_angle").Trim().ToLowerInvariant();
             var layout = (request.layout ?? "three_views").Trim().ToLowerInvariant();
-            if (!new[] { "three_views", "isometric", "projected", "section", "detail" }.Contains(layout))
-            {
-                throw new ApiException(ErrorCodes.InvalidArgument, "layout 不支持。", "layout=" + request.layout, 400);
-            }
-
             var orientation = (request.view_orientation ?? "front").Trim().ToLowerInvariant();
-            if (!new[] { "front", "back", "top", "bottom", "left", "right", "isometric" }.Contains(orientation))
+            var orientations = new[] { "front", "back", "left", "right", "top", "bottom", "isometric" };
+            var layouts = new[] { "three_views", "isometric", "projective" };
+            if (projection != "first_angle" && projection != "third_angle" || !layouts.Contains(layout) || !orientations.Contains(orientation))
             {
-                throw new ApiException(ErrorCodes.InvalidArgument, "view_orientation 不支持。", "view_orientation=" + request.view_orientation, 400);
+                throw new ApiException(ErrorCodes.InvalidArgument, "视图布局、投影方式或方向无效。", "projection=" + projection + "; layout=" + layout + "; view_orientation=" + orientation, 400);
             }
 
-            if (double.IsNaN(request.scale_numerator) || double.IsInfinity(request.scale_numerator) ||
-                double.IsNaN(request.scale_denominator) || double.IsInfinity(request.scale_denominator) ||
-                request.scale_numerator < 0 || request.scale_denominator <= 0)
+            if (double.IsNaN(request.scale_numerator) || double.IsInfinity(request.scale_numerator) || double.IsNaN(request.scale_denominator) || double.IsInfinity(request.scale_denominator) || request.scale_numerator <= 0 || request.scale_denominator <= 0 || request.scale_numerator > 10000 || request.scale_denominator > 10000)
             {
-                throw new ApiException(ErrorCodes.InvalidArgument, "比例必须非负，且分母大于 0。", "scale is invalid.", 400);
+                throw new ApiException(ErrorCodes.InvalidArgument, "视图比例必须为正数。", "scale_numerator=" + request.scale_numerator + "; scale_denominator=" + request.scale_denominator, 400);
             }
 
-            if (double.IsNaN(request.detail_center_x_mm) || double.IsNaN(request.detail_center_y_mm) ||
-                double.IsInfinity(request.detail_center_x_mm) || double.IsInfinity(request.detail_center_y_mm) ||
-                double.IsNaN(request.detail_magnification) || double.IsInfinity(request.detail_magnification) ||
-                request.detail_magnification <= 0 || request.view_rotation_deg < -180 || request.view_rotation_deg > 180)
+            foreach (var coordinate in new[] { request.view_x_mm, request.view_y_mm })
             {
-                throw new ApiException(ErrorCodes.InvalidArgument, "详图中心或放大比例无效。", "detail options are invalid.", 400);
+                if (double.IsNaN(coordinate) || double.IsInfinity(coordinate) || Math.Abs(coordinate) > 10000)
+                {
+                    throw new ApiException(ErrorCodes.InvalidArgument, "视图坐标超出允许范围。", "view_x_mm and view_y_mm must be finite and within +/-10000 mm.", 400);
+                }
             }
         }
-
         private Dictionary<string, object> InspectDrawing(IModelDoc2 active)
         {
             if (active.GetType() != (int)swDocumentTypes_e.swDocDRAWING)
@@ -378,10 +452,10 @@ namespace SwAiAddin
 
             return new Dictionary<string, object>
             {
-                { "document_title", document.GetTitle() },
+
                 { "template", document.GetPathName() },
-                { "active_title", _swApp.ActiveDoc == null ? null : ((IModelDoc2)_swApp.ActiveDoc).GetTitle() },
-                { "view_trace", _drawingViewTrace.ToArray() },
+
+                { "document_title", document.GetTitle() },
                 { "sheet", sheetData },
                 { "view_count", views.Count },
                 { "views", views },
@@ -432,7 +506,6 @@ namespace SwAiAddin
                 { "note_count", notes },
                 { "referenced_model", view.GetReferencedModelName() }
             };
-            _drawingViewTrace.Add("generated name=" + view.GetName2() + "; orientation=" + view.GetOrientationName() + "; type=" + view.Type + "; model=" + view.GetReferencedModelName());
             var section = view.GetSection() as IDrSection;
             if (section != null)
             {
