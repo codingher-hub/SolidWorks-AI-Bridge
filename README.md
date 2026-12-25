@@ -124,6 +124,10 @@ powershell -ExecutionPolicy Bypass -File .\scripts\check.ps1
 powershell -ExecutionPolicy Bypass -File .\scripts\uninstall.ps1
 ```
 
+## 工程辅助接口
+
+本次补齐了参考几何、材料与质量属性、特征和配置、装配约束和尺寸校验，以及工程图与制造导出接口，合计 83 个 MCP 工具。使用说明和验收边界见 `docs/建模与设计.md`、`docs/装配与检查.md`、`docs/工程图与制造.md`；实时工程图、完整运动仿真、FEA 和其他高级 CAD 能力不属于本轮已验证交付。
+
 ## 文档
 
 - `docs/开发规范.md`

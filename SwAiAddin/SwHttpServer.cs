@@ -187,7 +187,10 @@ namespace SwAiAddin
                 ?? RouteAssembly(path, body)
                 ?? RouteSketch(path, body)
                 ?? RouteFeature(path, body)
-                ?? RouteView(path, body);
+                ?? RouteView(path, body)
+                ?? RouteDrawing(path, body)
+                ?? RouteEngineeringCommands(path, body)
+                ?? RouteValidationCommands(path, body);
             if (result == null)
             {
                 throw new ApiException(

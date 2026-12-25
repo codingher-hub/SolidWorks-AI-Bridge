@@ -39,7 +39,12 @@ namespace SwAiAddin
 
         private static string ReadBody(HttpListenerRequest request)
         {
-            if (request.ContentLength64 > MaxRequestBodyBytes)
+            var declaredLength = request.ContentLength64;
+            if (declaredLength == 0)
+            {
+                return string.Empty;
+            }
+            if (declaredLength > MaxRequestBodyBytes)
             {
                 throw new ApiException(
                     ErrorCodes.InvalidArgument,
@@ -48,7 +53,7 @@ namespace SwAiAddin
                     400);
             }
 
-            using (var reader = new StreamReader(request.InputStream, request.ContentEncoding ?? Encoding.UTF8))
+            using (var reader = new StreamReader(request.InputStream, new UTF8Encoding(false, true), true))
             {
                 var body = reader.ReadToEnd();
                 if (Encoding.UTF8.GetByteCount(body) > MaxRequestBodyBytes)

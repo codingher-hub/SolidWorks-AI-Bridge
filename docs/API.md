@@ -1145,3 +1145,53 @@
 - `SOLIDWORKS_BUSY`
 - `UNKNOWN_ENDPOINT`
 - `INTERNAL_ERROR`
+
+## 工程图与制造扩展
+
+以下 8 个 POST 接口已接入 MCP；单位规则相同，请求/响应为统一 JSON；具体参数和返回字段分别见 [工程图与制造](工程图与制造.md)。视图创建在实机验收时返回 `FEATURE_CREATE_FAILED`，不能视为可用出图流程。
+
+- `/create_drawing_views`
+- `/inspect_drawing`
+- `/insert_drawing_dimensions`
+- `/insert_drawing_annotation`
+- `/add_bom`
+- `/add_bom_balloons`
+- `/export_manufacturing`
+- `/export_drawing_dxf`
+
+## 建模工程辅助
+
+以下 20 个 POST 接口已接入 MCP，参数单位和已知限制见 [建模与设计](建模与设计.md)。创建和修改接口会按操作失效拓扑缓存，失败不得视为改动成功。
+
+- `/inspect_coordinate_systems`
+- `/create_reference_plane`
+- `/create_reference_axis`
+- `/create_reference_point`
+- `/create_coordinate_system`
+- `/transform_coordinates`
+- `/inspect_material`
+- `/set_material`
+- `/inspect_geometry_properties`
+- `/inspect_feature`
+- `/rename_feature`
+- `/delete_feature`
+- `/set_feature_state`
+- `/inspect_assembly_mates`
+- `/edit_assembly_mate`
+- `/rename_dimension`
+- `/inspect_configurations`
+- `/create_configuration`
+- `/set_active_configuration`
+- `/delete_configuration`
+
+## 装配与检查
+
+以下 5 个 POST 接口已接入 MCP；参数、采样规则和只读限制见 [装配与检查](装配与检查.md)。规则提示不等同于强度校核或制造认证。
+
+- `/inspect_assembly_constraints`
+- `/inspect_dimensions`
+- `/set_dimension`
+- `/set_component_pose`
+- `/check_model_rules`
+
+所有请求体应按 UTF-8 发送；JSON 字符串也可使用 Unicode 转义。

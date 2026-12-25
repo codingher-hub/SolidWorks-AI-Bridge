@@ -24,6 +24,9 @@ namespace SwAiAddin
         public const string SolidWorksBusy = "SOLIDWORKS_BUSY";
         public const string UnknownEndpoint = "UNKNOWN_ENDPOINT";
         public const string InternalError = "INTERNAL_ERROR";
+        public const string ReferenceNotFound = "REFERENCE_NOT_FOUND";
+        public const string MaterialNotFound = "MATERIAL_NOT_FOUND";
+        public const string FeatureMutationFailed = "FEATURE_MUTATION_FAILED";
     }
 
     internal sealed class ApiException : Exception

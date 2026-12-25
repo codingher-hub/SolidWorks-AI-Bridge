@@ -163,5 +163,98 @@ namespace SwAiAddin
                     return null;
             }
         }
+
+        private object RouteDrawing(string path, string body)
+        {
+            switch (path)
+            {
+                case "/create_drawing_views":
+                    return _controller.CreateDrawingViews(Json.Deserialize<CreateDrawingViewsRequest>(body));
+                case "/inspect_drawing":
+                    return _controller.InspectDrawing(Json.Deserialize<InspectDrawingRequest>(body));
+                case "/insert_drawing_dimensions":
+                    return _controller.InsertDrawingDimensions(Json.Deserialize<InsertDrawingDimensionsRequest>(body));
+                case "/insert_drawing_annotation":
+                    return _controller.InsertDrawingAnnotation(Json.Deserialize<InsertDrawingAnnotationRequest>(body));
+                case "/add_bom":
+                    return _controller.InsertBom(Json.Deserialize<InsertBomRequest>(body));
+                case "/add_bom_balloons":
+                    return _controller.InsertDrawingBomBalloons(Json.Deserialize<InsertBomBalloonsRequest>(body));
+                case "/export_manufacturing":
+                    return _controller.ExportManufacturing(Json.Deserialize<ExportManufacturingRequest>(body));
+                case "/export_drawing_dxf":
+                    return _controller.ExportDrawingDxf(Json.Deserialize<ExportDrawingDxfRequest>(body));
+                default:
+                    return null;
+            }
+        }
+
+        private object RouteEngineeringCommands(string path, string body)
+        {
+            switch (path)
+            {
+                case "/inspect_coordinate_systems":
+                    return _controller.InspectCoordinateSystems(Json.Deserialize<InspectCoordinateSystemsRequest>(body));
+                case "/create_reference_plane":
+                    return _controller.CreateReferencePlane(Json.Deserialize<CreateReferencePlaneRequest>(body));
+                case "/create_reference_axis":
+                    return _controller.CreateReferenceAxis(Json.Deserialize<CreateReferenceAxisRequest>(body));
+                case "/create_reference_point":
+                    return _controller.CreateReferencePoint(Json.Deserialize<CreateReferencePointRequest>(body));
+                case "/create_coordinate_system":
+                    return _controller.CreateCoordinateSystem(Json.Deserialize<CreateCoordinateSystemRequest>(body));
+                case "/transform_coordinates":
+                    return _controller.TransformCoordinates(Json.Deserialize<InspectCoordinatesRequest>(body));
+                case "/inspect_material":
+                    return _controller.InspectMaterial(Json.Deserialize<MaterialInspectionRequest>(body));
+                case "/set_material":
+                    return _controller.SetMaterial(Json.Deserialize<MaterialRequest>(body));
+                case "/inspect_geometry_properties":
+                    return _controller.InspectGeometryProperties(Json.Deserialize<GeometryPropertiesRequest>(body));
+                case "/inspect_feature":
+                    return _controller.InspectFeature(Json.Deserialize<FeatureMutationRequest>(body));
+                case "/rename_feature":
+                    return _controller.RenameFeature(Json.Deserialize<RenameFeatureRequest>(body));
+                case "/delete_feature":
+                    return _controller.DeleteFeature(Json.Deserialize<FeatureMutationRequest>(body));
+                case "/set_feature_state":
+                    return _controller.SetFeatureState(Json.Deserialize<FeatureStateRequest>(body));
+                case "/inspect_assembly_mates":
+                    return _controller.InspectAssemblyMates();
+                case "/edit_assembly_mate":
+                    return _controller.EditAssemblyMate(Json.Deserialize<EditAssemblyMateRequest>(body));
+                case "/rename_dimension":
+                    return _controller.RenameDimension(Json.Deserialize<RenameDimensionRequest>(body));
+                case "/inspect_configurations":
+                    return _controller.InspectConfigurations(Json.Deserialize<EngineeringConfigurationListRequest>(body));
+                case "/create_configuration":
+                    return _controller.CreateConfiguration(Json.Deserialize<EngineeringConfigurationRequest>(body));
+                case "/set_active_configuration":
+                    return _controller.SetActiveConfiguration(Json.Deserialize<EngineeringConfigurationRequest>(body));
+                case "/delete_configuration":
+                    return _controller.DeleteConfiguration(Json.Deserialize<EngineeringConfigurationRequest>(body));
+                default:
+                    return null;
+            }
+        }
+
+        private object RouteValidationCommands(string path, string body)
+        {
+            switch (path)
+            {
+                case "/inspect_assembly_constraints":
+                    return _controller.InspectAssemblyConstraints(Json.Deserialize<InspectAssemblyConstraintsRequest>(body));
+                case "/inspect_dimensions":
+                    return _controller.InspectDimensions(Json.Deserialize<InspectDimensionsRequest>(body));
+                case "/set_dimension":
+                    return _controller.SetDimension(Json.Deserialize<SetDimensionRequest>(body));
+                case "/set_component_pose":
+                    return _controller.SetComponentPose(Json.Deserialize<SetComponentPoseRequest>(body));
+                case "/check_model_rules":
+                    return _controller.CheckModelRules(Json.Deserialize<CheckModelRulesRequest>(body));
+                default:
+                    return null;
+            }
+        }
     }
 }

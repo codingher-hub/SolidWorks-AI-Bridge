@@ -10,6 +10,9 @@ from tools.assembly_advanced import *
 from tools.sketch import *
 from tools.features import *
 from tools.view import *
+from tools.diagnostics import *
+from tools.drawings import *
+from tools.engineering import *
 
 
 def main() -> None:
