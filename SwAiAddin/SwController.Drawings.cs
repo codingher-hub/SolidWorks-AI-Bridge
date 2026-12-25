@@ -32,7 +32,16 @@ namespace SwAiAddin
                 throw new ApiException(ErrorCodes.FeatureCreateFailed, "未能从模型生成符合所选方向的工程图视图，请检查模型、模板和视图方向。", "errors=" + errors, 500);
             }
 
-            view.ScaleDecimal = request.scale_numerator / request.scale_denominator;
+            var currentDrawing = _swApp.ActiveDoc as IDrawingDoc;
+            if (currentDrawing == null)
+            {
+                throw new ApiException(ErrorCodes.UnsupportedDocument, "当前没有可编辑的工程图。", "Drawing is not active after view creation.", 400);
+            }
+            var scaleView = FindDrawingView(currentDrawing, view.GetName2());
+            if (scaleView != null)
+            {
+                scaleView.ScaleDecimal = request.scale_numerator / request.scale_denominator;
+            }
             if (request.layout == "projective")
             {
                 drawing = _swApp.ActiveDoc as IDrawingDoc;
