@@ -92,6 +92,44 @@ class SimulationToolTests(unittest.TestCase):
         self.assertIn("反向", text)
 
     @patch("bridge.call_sw")
+    def test_global_force_payloads_and_readable_text(self, call_sw):
+        cases = (
+            ((-1000, 0, 0), (-1000.0, 0.0, 0.0), ("X -1000 N", "Y 0 N", "Z 0 N")),
+            ((0, 500, 0), (0.0, 500.0, 0.0), ("X 0 N", "Y 500 N", "Z 0 N")),
+            ((0, 0, -300), (0.0, 0.0, -300.0), ("X 0 N", "Y 0 N", "Z -300 N")),
+            ((-1000, 500, 250), (-1000.0, 500.0, 250.0), ("X -1000 N", "Y 500 N", "Z 250 N")),
+        )
+        for arguments, expected, snippets in cases:
+            with self.subTest(arguments=arguments):
+                call_sw.return_value = {
+                    "study_name": "Case A",
+                    "force_index": 2,
+                    "face_ids": [7],
+                    "force_x_n": expected[0],
+                    "force_y_n": expected[1],
+                    "force_z_n": expected[2],
+                    "coordinate_system": "global",
+                    "applied": True,
+                }
+                text = server.add_simulation_global_force("Case A", [7], *arguments)
+                call_sw.assert_called_with(
+                    "/add_simulation_global_force",
+                    {
+                        "study_name": "Case A",
+                        "face_ids": [7],
+                        "force_x_n": expected[0],
+                        "force_y_n": expected[1],
+                        "force_z_n": expected[2],
+                    },
+                    bridge.MODEL_TIMEOUT,
+                )
+                self.assertIn("Case A", text)
+                self.assertIn("7", text)
+                self.assertIn("全局坐标", text)
+                for snippet in snippets:
+                    self.assertIn(snippet, text)
+
+    @patch("bridge.call_sw")
     def test_restraint_types_payloads_and_labels(self, call_sw):
         for restraint_type, label in (
             ("roller", "滚轮/滑动约束"),
@@ -324,6 +362,27 @@ class SimulationToolTests(unittest.TestCase):
                 server.add_simulation_force("Case", [1], 100, reverse=reverse)
 
         for name in ("", "   ", "bad\nname", "bad\tname", None, 123):
+            with self.subTest(global_force_name=name), self.assertRaises(ValueError):
+                server.add_simulation_global_force(name, [1], 100)
+        for face_ids in ([], [0], [-1], [True], [1.0], [1, 1], list(range(1, 102)), "1"):
+            with self.subTest(global_force_face_ids=face_ids), self.assertRaises(ValueError):
+                server.add_simulation_global_force("Case", face_ids, 100)
+        for components in (
+            (0, 0, 0),
+            (float("nan"), 0, 0),
+            (float("inf"), 0, 0),
+            (0, float("-inf"), 0),
+            (1e12 + 1, 0, 0),
+            (0, -1e12 - 1, 0),
+            (0, 0, 1e12 + 1),
+            (True, 0, 0),
+            ("1", 0, 0),
+            (None, 0, 0),
+        ):
+            with self.subTest(global_force_components=components), self.assertRaises(ValueError):
+                server.add_simulation_global_force("Case", [1], *components)
+
+        for name in ("", "   ", "bad\nname", "bad\tname", None, 123):
             with self.subTest(pressure_name=name), self.assertRaises(ValueError):
                 server.add_simulation_pressure(name, [1], 5)
         for face_ids in ([], [0], [-1], [True], [1.0], [1, 1], list(range(1, 102)), "1"):
@@ -394,6 +453,11 @@ class SimulationToolTests(unittest.TestCase):
             server.add_simulation_restraint("Case", [1], "symmetric")
         self.assertEqual("SIMULATION_SETUP_FAILED", symmetric_error.exception.code)
 
+        call_sw.side_effect = server.SolidWorksError("SIMULATION_SETUP_FAILED", "全局力失败")
+        with self.assertRaises(server.SolidWorksError) as global_force_error:
+            server.add_simulation_global_force("Case", [1], -1000, 0, 0)
+        self.assertEqual("SIMULATION_SETUP_FAILED", global_force_error.exception.code)
+
         call_sw.side_effect = server.SolidWorksError("SIMULATION_UNAVAILABLE", "Simulation 不可用")
         with self.assertRaises(server.SolidWorksError) as pressure_error:
             server.add_simulation_pressure("Case", [1], 5)
@@ -406,6 +470,7 @@ class SimulationToolTests(unittest.TestCase):
             "assign_simulation_material",
             "add_simulation_restraint",
             "add_simulation_force",
+            "add_simulation_global_force",
             "add_simulation_pressure",
             "create_simulation_mesh",
             "run_simulation_study",

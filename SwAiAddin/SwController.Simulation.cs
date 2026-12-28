@@ -318,6 +318,181 @@ namespace SwAiAddin
                 });
         }
 
+        public object AddSimulationGlobalForce(AddSimulationGlobalForceRequest request)
+        {
+            return RunSimulationOperation(
+                ErrorCodes.SimulationSetupFailed,
+                "全局方向力没有添加成功，请重新扫描面并检查静力学研究。",
+                500,
+                () =>
+                {
+                    if (request == null)
+                    {
+                        throw SimulationArgument("缺少全局方向力参数。", "request is null.");
+                    }
+
+                    var studyName = ValidateSimulationText(request.study_name, "study_name", 100);
+                    ValidateSimulationGlobalForceComponents(
+                        request.force_x_n,
+                        request.force_y_n,
+                        request.force_z_n);
+                    var faceIds = ValidateSimulationFaceIds(request.face_ids);
+                    var doc = RequirePartDocument();
+                    var study = RequireSimulationStudy(studyName);
+                    var loadsManager = study.LoadsAndRestraintsManager;
+                    if (loadsManager == null)
+                    {
+                        throw new ApiException(
+                            ErrorCodes.SimulationSetupFailed,
+                            "无法读取载荷与约束管理器。",
+                            "LoadsAndRestraintsManager is null.",
+                            500);
+                    }
+
+                    var faces = ResolveSimulationFaces(doc, faceIds);
+                    var useX = request.force_x_n != 0.0;
+                    var useY = request.force_y_n != 0.0;
+                    var useZ = request.force_z_n != 0.0;
+                    var ucode = (useX ? 1 : 0) | (useY ? 2 : 0) | (useZ ? 4 : 0);
+                    var comps = new double[]
+                    {
+                        request.force_x_n,
+                        request.force_y_n,
+                        request.force_z_n
+                    };
+                    var referenceGeometry = FindSimulationGlobalXYPlane(doc);
+                    var forceIndex = loadsManager.Count;
+                    int errorCode = 0;
+                    var force = loadsManager.AddForce3(
+                        (int)swsForceType_e.swsForceTypeForceOrMoment,
+                        (int)swsSelectionType_e.swsSelectionFaceEdgeVertexPoint,
+                        2,
+                        0,
+                        0,
+                        0,
+                        new double[0],
+                        new double[0],
+                        false,
+                        false,
+                        0,
+                        0,
+                        ucode,
+                        0.0,
+                        comps,
+                        false,
+                        false,
+                        faces,
+                        referenceGeometry,
+                        false,
+                        out errorCode);
+                    if (errorCode != 0 || force == null)
+                    {
+                        throw new ApiException(
+                            ErrorCodes.SimulationSetupFailed,
+                            "SolidWorks Simulation 没有接受这个全局方向力。",
+                            "AddForce3 error=" + errorCode,
+                            500);
+                    }
+
+                    bool actualUseX;
+                    bool actualUseY;
+                    bool actualUseZ;
+                    double actualX;
+                    double actualY;
+                    double actualZ;
+                    force.GetForceComponentValues2(
+                        out actualUseX,
+                        out actualUseY,
+                        out actualUseZ,
+                        out actualX,
+                        out actualY,
+                        out actualZ);
+                    if (force.ForceType != (int)swsForceType_e.swsForceTypeForceOrMoment ||
+                        force.Unit != (int)swsForceUnit_e.swsForceUnitNOrNm ||
+                        actualUseX != useX ||
+                        actualUseY != useY ||
+                        actualUseZ != useZ ||
+                        Math.Abs(actualX - request.force_x_n) > 1e-6 ||
+                        Math.Abs(actualY - request.force_y_n) > 1e-6 ||
+                        Math.Abs(actualZ - request.force_z_n) > 1e-6)
+                    {
+                        throw new ApiException(
+                            ErrorCodes.SimulationSetupFailed,
+                            "全局方向力回读不一致，请重新扫描面后重试。",
+                            "Force readback type=" + force.ForceType +
+                            "; unit=" + force.Unit +
+                            "; components=" + actualX.ToString("G", CultureInfo.InvariantCulture) + "," +
+                            actualY.ToString("G", CultureInfo.InvariantCulture) + "," +
+                            actualZ.ToString("G", CultureInfo.InvariantCulture),
+                            500);
+                    }
+
+                    return new Dictionary<string, object>
+                    {
+                        { "study_name", study.Name },
+                        { "force_index", forceIndex },
+                        { "force_x_n", Round(request.force_x_n) },
+                        { "force_y_n", Round(request.force_y_n) },
+                        { "force_z_n", Round(request.force_z_n) },
+                        { "coordinate_system", "global" },
+                        { "face_ids", faceIds },
+                        { "applied", true }
+                    };
+                });
+        }
+
+        private static object FindSimulationGlobalXYPlane(IModelDoc2 doc)
+        {
+            var feature = doc.FirstFeature() as IFeature;
+            while (feature != null)
+            {
+                if (string.Equals(feature.GetTypeName2(), "RefPlane", StringComparison.Ordinal))
+                {
+                    var referencePlane = feature.GetSpecificFeature2() as IRefPlane;
+                    var transform = referencePlane == null ? null : referencePlane.Transform;
+                    var axes = transform == null ? null : transform.ArrayData as double[];
+                    if (axes != null &&
+                        axes.Length >= 9 &&
+                        Math.Abs(axes[0] - 1.0) < 1e-6 &&
+                        Math.Abs(axes[1]) < 1e-6 &&
+                        Math.Abs(axes[2]) < 1e-6 &&
+                        Math.Abs(axes[3]) < 1e-6 &&
+                        Math.Abs(axes[4] - 1.0) < 1e-6 &&
+                        Math.Abs(axes[5]) < 1e-6 &&
+                        Math.Abs(axes[6]) < 1e-6 &&
+                        Math.Abs(axes[7]) < 1e-6 &&
+                        Math.Abs(axes[8] - 1.0) < 1e-6)
+                    {
+                        doc.ClearSelection2(true);
+                        if (!feature.Select2(false, 0))
+                        {
+                            break;
+                        }
+
+                        var selectionManager = doc.SelectionManager as ISelectionMgr;
+                        var referenceGeometry = selectionManager == null
+                            ? null
+                            : selectionManager.GetSelectedObject6(1, -1);
+                        doc.ClearSelection2(true);
+                        if (referenceGeometry != null)
+                        {
+                            return referenceGeometry;
+                        }
+
+                        break;
+                    }
+                }
+
+                feature = feature.GetNextFeature() as IFeature;
+            }
+
+            throw new ApiException(
+                ErrorCodes.PlaneNotFound,
+                "没有找到与全局 X、Y、Z 对齐的基准面，无法添加全局方向力。",
+                "No reference plane aligned with global X, Y and Z was found.",
+                400);
+        }
+
         public object AddSimulationPressure(AddSimulationPressureRequest request)
         {
             return RunSimulationOperation(
@@ -898,6 +1073,34 @@ namespace SwAiAddin
                 throw SimulationArgument(
                     name + " 必须在 0 到 " + maximum.ToString("G", CultureInfo.InvariantCulture) + " 之间且大于 0。",
                     name + "=" + value);
+            }
+        }
+
+        private static void ValidateSimulationGlobalForceComponents(
+            double forceX,
+            double forceY,
+            double forceZ)
+        {
+            if (double.IsNaN(forceX) ||
+                double.IsInfinity(forceX) ||
+                double.IsNaN(forceY) ||
+                double.IsInfinity(forceY) ||
+                double.IsNaN(forceZ) ||
+                double.IsInfinity(forceZ) ||
+                Math.Abs(forceX) > 1.0e12 ||
+                Math.Abs(forceY) > 1.0e12 ||
+                Math.Abs(forceZ) > 1.0e12)
+            {
+                throw SimulationArgument(
+                    "force_x_n、force_y_n 和 force_z_n 必须是有限数，且绝对值不超过 1e12。",
+                    "force_x_n=" + forceX + "; force_y_n=" + forceY + "; force_z_n=" + forceZ);
+            }
+
+            if (forceX == 0.0 && forceY == 0.0 && forceZ == 0.0)
+            {
+                throw SimulationArgument(
+                    "force_x_n、force_y_n 和 force_z_n 不能同时为 0。",
+                    "force_x_n=0; force_y_n=0; force_z_n=0");
             }
         }
 

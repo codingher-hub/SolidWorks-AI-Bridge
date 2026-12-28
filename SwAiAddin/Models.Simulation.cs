@@ -31,6 +31,15 @@ namespace SwAiAddin
         public bool reverse { get; set; }
     }
 
+    internal sealed class AddSimulationGlobalForceRequest
+    {
+        public string study_name { get; set; }
+        public List<int> face_ids { get; set; }
+        public double force_x_n { get; set; }
+        public double force_y_n { get; set; }
+        public double force_z_n { get; set; }
+    }
+
     internal sealed class AddSimulationPressureRequest
     {
         public string study_name { get; set; }

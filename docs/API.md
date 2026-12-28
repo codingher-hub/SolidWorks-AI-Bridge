@@ -1203,12 +1203,13 @@
 
 ## 有限元分析
 
-以下 8 个 POST 接口已接入 MCP，只覆盖单个零件的线性静力学最小闭环；约束支持 `fixed`、`roller`、`symmetric`、`hinge`，面法向力与压力载荷支持 `reverse` 反转，结果读取支持选择常见应力与位移分量。请求参数、返回字段、实机验收和限制见 [有限元分析](有限元分析.md)。所有长度使用毫米，力使用牛顿，压力使用 MPa，结果应力使用 MPa，结果位移使用毫米。
+以下 9 个 POST 接口已接入 MCP，只覆盖单个零件的线性静力学最小闭环；约束支持 `fixed`、`roller`、`symmetric`、`hinge`，面法向力与压力载荷支持 `reverse` 反转，全局方向力支持按 X/Y/Z 分力输入，结果读取支持选择常见应力与位移分量。请求参数、返回字段、实机验收和限制见 [有限元分析](有限元分析.md)。所有长度使用毫米，力使用牛顿，压力使用 MPa，结果应力使用 MPa，结果位移使用毫米。
 
 - `/create_simulation_study`
 - `/assign_simulation_material`
 - `/add_simulation_restraint`
 - `/add_simulation_force`
+- `/add_simulation_global_force`
 - `/add_simulation_pressure`
 - `/create_simulation_mesh`
 - `/run_simulation_study`

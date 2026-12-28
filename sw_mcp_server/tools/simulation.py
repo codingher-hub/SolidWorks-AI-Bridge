@@ -92,6 +92,30 @@ def _display_number(value: Any) -> str:
         return "未知"
 
 
+def _global_force_components(
+    force_x_n: Any,
+    force_y_n: Any,
+    force_z_n: Any,
+) -> tuple[float, float, float]:
+    for field, value in (
+        ("force_x_n", force_x_n),
+        ("force_y_n", force_y_n),
+        ("force_z_n", force_z_n),
+    ):
+        if isinstance(value, str):
+            raise ValueError(f"{field} 必须是有限数。")
+    components = (
+        _number(force_x_n, "force_x_n"),
+        _number(force_y_n, "force_y_n"),
+        _number(force_z_n, "force_z_n"),
+    )
+    if any(abs(value) > 1e12 for value in components):
+        raise ValueError("force_x_n、force_y_n、force_z_n 的绝对值不能超过 1e12。")
+    if all(value == 0.0 for value in components):
+        raise ValueError("force_x_n、force_y_n、force_z_n 不能同时为 0。")
+    return components
+
+
 @mcp.tool()
 def create_simulation_study(
     study_name: str = "Static 1",
@@ -177,6 +201,41 @@ def add_simulation_force(
     return (
         f"已在研究“{data.get('study_name', study)}”中为面 {face_text} "
         f"沿面法向{reverse_text}施加 {_display_number(data.get('magnitude_n', magnitude))} N 的力。"
+    )
+
+
+@mcp.tool()
+def add_simulation_global_force(
+    study_name: str,
+    face_ids: list[int],
+    force_x_n: float = 0.0,
+    force_y_n: float = 0.0,
+    force_z_n: float = 0.0,
+) -> str:
+    """使用最近一次扫描得到的面编号，在模型全局坐标中施加 X、Y、Z 分力；单位牛顿，三分量不能同时为 0。"""
+    study = _required_text(study_name, "study_name")
+    faces = _face_ids(face_ids)
+    force_x, force_y, force_z = _global_force_components(force_x_n, force_y_n, force_z_n)
+    payload = {
+        "study_name": study,
+        "face_ids": faces,
+        "force_x_n": force_x,
+        "force_y_n": force_y,
+        "force_z_n": force_z,
+    }
+    _log(
+        f"add_simulation_global_force study_name={study} face_count={len(faces)} "
+        f"force_x_n={force_x:g} force_y_n={force_y:g} force_z_n={force_z:g}"
+    )
+    data = bridge.call_sw("/add_simulation_global_force", payload, MODEL_TIMEOUT)
+    face_text = "、".join(str(value) for value in data.get("face_ids", faces))
+    actual_x = data.get("force_x_n", force_x)
+    actual_y = data.get("force_y_n", force_y)
+    actual_z = data.get("force_z_n", force_z)
+    return (
+        f"已在研究“{data.get('study_name', study)}”中为面 {face_text} "
+        f"施加全局坐标分力：X {_display_number(actual_x)} N、"
+        f"Y {_display_number(actual_y)} N、Z {_display_number(actual_z)} N。"
     )
 
 
