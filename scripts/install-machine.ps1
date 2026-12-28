@@ -28,7 +28,8 @@ if (Test-Path $pdb) {
 foreach ($name in @(
     "SolidWorks.Interop.sldworks.dll",
     "SolidWorks.Interop.swconst.dll",
-    "SolidWorks.Interop.swpublished.dll"
+    "SolidWorks.Interop.swpublished.dll",
+    "SolidWorks.Interop.cosworks.dll"
 )) {
     Copy-Item -LiteralPath (Join-Path $redist $name) -Destination $installDir -Force
 }

@@ -1,0 +1,200 @@
+import math
+from typing import Any
+
+import bridge
+from app import mcp
+from bridge import MODEL_TIMEOUT, QUERY_TIMEOUT, _log
+
+SIMULATION_TIMEOUT = 900.0
+
+
+def _required_text(value: Any, field: str, limit: int = 160) -> str:
+    if not isinstance(value, str):
+        raise ValueError(f"{field} 必须是字符串。")
+    text = value.strip()
+    if not text:
+        raise ValueError(f"{field} 不能为空。")
+    if len(text) > limit or any(char in text for char in "\r\n\t\x00"):
+        raise ValueError(f"{field} 必须是 {limit} 个字符以内的单行文本。")
+    return text
+
+
+def _choice(value: Any, field: str, choices: set[str]) -> str:
+    if not isinstance(value, str):
+        raise ValueError(f"{field} 必须是字符串。")
+    text = value.strip().lower()
+    if text not in choices:
+        raise ValueError(f"{field} 只支持 {'、'.join(sorted(choices))}。")
+    return text
+
+
+def _number(value: Any, field: str) -> float:
+    if isinstance(value, bool):
+        raise ValueError(f"{field} 必须是有限数。")
+    try:
+        number = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{field} 必须是有限数。") from exc
+    if not math.isfinite(number):
+        raise ValueError(f"{field} 必须是有限数。")
+    return number
+
+
+def _face_ids(values: Any) -> list[int]:
+    if not isinstance(values, list) or not 1 <= len(values) <= 100:
+        raise ValueError("face_ids 必须包含 1 到 100 个面编号。")
+    normalized: list[int] = []
+    seen: set[int] = set()
+    for value in values:
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            raise ValueError("每个 face_id 必须是正整数。")
+        if value in seen:
+            raise ValueError("face_ids 不能包含重复编号。")
+        seen.add(value)
+        normalized.append(value)
+    return normalized
+
+
+def _display_number(value: Any) -> str:
+    if isinstance(value, bool):
+        return str(value)
+    try:
+        return f"{float(value):.3f}".rstrip("0").rstrip(".")
+    except (TypeError, ValueError):
+        return "未知"
+
+
+@mcp.tool()
+def create_simulation_study(
+    study_name: str = "Static 1",
+    study_type: str = "static",
+) -> str:
+    """在活动零件中新建静力学仿真研究；目前仅支持 static。"""
+    name = _required_text(study_name, "study_name")
+    selected = _choice(study_type, "study_type", {"static"})
+    payload = {"study_name": name, "study_type": selected}
+    _log(f"create_simulation_study study_name={name} study_type={selected}")
+    data = bridge.call_sw("/create_simulation_study", payload, MODEL_TIMEOUT)
+    return f"已创建静力学研究“{data.get('study_name', name)}”。"
+
+
+@mcp.tool()
+def assign_simulation_material(
+    study_name: str,
+    material_name: str,
+    library_path: str = "solidworks materials",
+) -> str:
+    """给研究中的实体分配 SolidWorks Simulation 材料库材料，并回读确认。"""
+    study = _required_text(study_name, "study_name")
+    material = _required_text(material_name, "material_name")
+    library = _required_text(library_path, "library_path", 260)
+    payload = {"study_name": study, "material_name": material, "library_path": library}
+    _log(f"assign_simulation_material study_name={study} material_name={material}")
+    data = bridge.call_sw("/assign_simulation_material", payload, MODEL_TIMEOUT)
+    verified = data.get("verified_material_name", material)
+    return f"已为研究“{data.get('study_name', study)}”分配仿真材料 {material}，核验材料为 {verified}。"
+
+
+@mcp.tool()
+def add_simulation_restraint(
+    study_name: str,
+    face_ids: list[int],
+    restraint_type: str = "fixed",
+) -> str:
+    """使用最近一次扫描得到的面编号，在研究中添加固定约束；目前仅支持 fixed。"""
+    study = _required_text(study_name, "study_name")
+    selected = _choice(restraint_type, "restraint_type", {"fixed"})
+    faces = _face_ids(face_ids)
+    payload = {"study_name": study, "face_ids": faces, "restraint_type": selected}
+    _log(f"add_simulation_restraint study_name={study} face_count={len(faces)}")
+    data = bridge.call_sw("/add_simulation_restraint", payload, MODEL_TIMEOUT)
+    face_text = "、".join(str(value) for value in data.get("face_ids", faces))
+    return f"已在研究“{data.get('study_name', study)}”中为面 {face_text} 添加固定约束。"
+
+
+@mcp.tool()
+def add_simulation_force(
+    study_name: str,
+    face_ids: list[int],
+    magnitude_n: float,
+    direction: str = "normal",
+) -> str:
+    """使用最近一次扫描得到的面编号，沿面法向施加力；力值为牛顿。"""
+    study = _required_text(study_name, "study_name")
+    selected = _choice(direction, "direction", {"normal"})
+    faces = _face_ids(face_ids)
+    magnitude = _number(magnitude_n, "magnitude_n")
+    if not 0.0 < magnitude <= 1e12:
+        raise ValueError("magnitude_n 必须大于 0 且不超过 1e12。")
+    payload = {
+        "study_name": study,
+        "face_ids": faces,
+        "magnitude_n": magnitude,
+        "direction": selected,
+    }
+    _log(f"add_simulation_force study_name={study} face_count={len(faces)} magnitude_n={magnitude:g}")
+    data = bridge.call_sw("/add_simulation_force", payload, MODEL_TIMEOUT)
+    face_text = "、".join(str(value) for value in data.get("face_ids", faces))
+    return (
+        f"已在研究“{data.get('study_name', study)}”中为面 {face_text} "
+        f"沿面法向施加 {_display_number(data.get('magnitude_n', magnitude))} N 的力。"
+    )
+
+
+@mcp.tool()
+def create_simulation_mesh(
+    study_name: str,
+    element_size_mm: float = 0.0,
+    tolerance_mm: float = 0.0,
+) -> str:
+    """为研究生成网格；尺寸单位为 mm，两个值都为 0 时自动决定，否则两者都必须大于 0。"""
+    study = _required_text(study_name, "study_name")
+    element_size = _number(element_size_mm, "element_size_mm")
+    tolerance = _number(tolerance_mm, "tolerance_mm")
+    if not 0.0 <= element_size <= 1e9 or not 0.0 <= tolerance <= 1e9:
+        raise ValueError("element_size_mm 和 tolerance_mm 必须在 0 到 1e9 之间。")
+    if (element_size == 0.0) != (tolerance == 0.0):
+        raise ValueError("element_size_mm 和 tolerance_mm 必须同时为 0，或同时大于 0。")
+    payload = {
+        "study_name": study,
+        "element_size_mm": element_size,
+        "tolerance_mm": tolerance,
+    }
+    _log(f"create_simulation_mesh study_name={study} element_size_mm={element_size:g}")
+    data = bridge.call_sw("/create_simulation_mesh", payload, MODEL_TIMEOUT)
+    return (
+        f"已为研究“{data.get('study_name', study)}”生成网格："
+        f"{data.get('node_count', 0)} 个节点，{data.get('element_count', 0)} 个单元。"
+    )
+
+
+@mcp.tool()
+def run_simulation_study(study_name: str) -> str:
+    """求解指定研究；期间 SolidWorks 可能暂时无响应，大模型求解时间会更长。"""
+    study = _required_text(study_name, "study_name")
+    _log(f"run_simulation_study study_name={study}")
+    data = bridge.call_sw("/run_simulation_study", {"study_name": study}, SIMULATION_TIMEOUT)
+    return (
+        f"研究“{data.get('study_name', study)}”求解完成，"
+        f"求解代码 {data.get('solver_code')}，耗时 {data.get('elapsed_ms')} ms。"
+    )
+
+
+@mcp.tool()
+def get_simulation_results(study_name: str, step: int = 1) -> str:
+    """读取指定研究某一步的最大/最小 von Mises 应力和合位移；应力和位移均来自全局结果。"""
+    study = _required_text(study_name, "study_name")
+    if isinstance(step, bool) or not isinstance(step, int) or step < 1:
+        raise ValueError("step 必须是正整数。")
+    payload = {"study_name": study, "step": step}
+    _log(f"get_simulation_results study_name={study} step={step}")
+    data = bridge.call_sw("/get_simulation_results", payload, QUERY_TIMEOUT)
+    stress_min = _display_number(data.get("min_von_mises_mpa"))
+    stress_max = _display_number(data.get("max_von_mises_mpa"))
+    displacement_min = _display_number(data.get("min_resultant_displacement_mm"))
+    displacement_max = _display_number(data.get("max_resultant_displacement_mm"))
+    return (
+        f"研究“{data.get('study_name', study)}”第 {data.get('step', step)} 步结果："
+        f"等效应力 {stress_min} 至 {stress_max} MPa，"
+        f"合位移 {displacement_min} 至 {displacement_max} mm，全局坐标。"
+    )

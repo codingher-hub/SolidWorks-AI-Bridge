@@ -256,5 +256,28 @@ namespace SwAiAddin
                     return null;
             }
         }
+
+        private object RouteSimulationCommands(string path, string body)
+        {
+            switch (path)
+            {
+                case "/create_simulation_study":
+                    return _controller.CreateSimulationStudy(Json.Deserialize<CreateSimulationStudyRequest>(body));
+                case "/assign_simulation_material":
+                    return _controller.AssignSimulationMaterial(Json.Deserialize<AssignSimulationMaterialRequest>(body));
+                case "/add_simulation_restraint":
+                    return _controller.AddSimulationRestraint(Json.Deserialize<AddSimulationRestraintRequest>(body));
+                case "/add_simulation_force":
+                    return _controller.AddSimulationForce(Json.Deserialize<AddSimulationForceRequest>(body));
+                case "/create_simulation_mesh":
+                    return _controller.CreateSimulationMesh(Json.Deserialize<CreateSimulationMeshRequest>(body));
+                case "/run_simulation_study":
+                    return _controller.RunSimulationStudy(Json.Deserialize<RunSimulationStudyRequest>(body));
+                case "/get_simulation_results":
+                    return _controller.GetSimulationResults(Json.Deserialize<GetSimulationResultsRequest>(body));
+                default:
+                    return null;
+            }
+        }
     }
 }

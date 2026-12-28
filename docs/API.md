@@ -1145,6 +1145,13 @@
 - `SOLIDWORKS_BUSY`
 - `UNKNOWN_ENDPOINT`
 - `INTERNAL_ERROR`
+- `SIMULATION_UNAVAILABLE`
+- `SIMULATION_STUDY_EXISTS`
+- `SIMULATION_STUDY_NOT_FOUND`
+- `SIMULATION_SETUP_FAILED`
+- `SIMULATION_MESH_FAILED`
+- `SIMULATION_SOLVE_FAILED`
+- `SIMULATION_RESULTS_UNAVAILABLE`
 
 ## 工程图与制造扩展
 
@@ -1193,5 +1200,17 @@
 - `/set_dimension`
 - `/set_component_pose`
 - `/check_model_rules`
+
+## 有限元分析
+
+以下 7 个 POST 接口已接入 MCP，只覆盖单个零件的线性静力学最小闭环；请求参数、返回字段、实机验收和限制见 [有限元分析](有限元分析.md)。所有长度使用毫米，力使用牛顿，结果应力使用 MPa，结果位移使用毫米。
+
+- `/create_simulation_study`
+- `/assign_simulation_material`
+- `/add_simulation_restraint`
+- `/add_simulation_force`
+- `/create_simulation_mesh`
+- `/run_simulation_study`
+- `/get_simulation_results`
 
 所有请求体应按 UTF-8 发送；JSON 字符串也可使用 Unicode 转义。

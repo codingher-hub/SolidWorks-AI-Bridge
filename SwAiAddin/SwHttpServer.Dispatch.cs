@@ -11,7 +11,7 @@ namespace SwAiAddin
 {
     internal sealed partial class SwHttpServer
     {
-        private object ExecuteOnMainThread(Func<object> action)
+        private object ExecuteOnMainThread(Func<object> action, TimeSpan timeout)
         {
             if (!_requestGate.Wait(GateTimeout))
             {
@@ -26,7 +26,7 @@ namespace SwAiAddin
             {
                 EnsureDispatcherReady();
                 var completion = Dispatch(action);
-                var completed = Task.WhenAny(completion.Task, Task.Delay(DispatchTimeout))
+                var completed = Task.WhenAny(completion.Task, Task.Delay(timeout))
                     .GetAwaiter()
                     .GetResult();
                 if (!ReferenceEquals(completed, completion.Task))

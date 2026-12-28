@@ -1,0 +1,825 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using SolidWorks.Interop.cosworks;
+using SolidWorks.Interop.sldworks;
+using SolidWorks.Interop.swconst;
+
+namespace SwAiAddin
+{
+    internal sealed partial class SwController
+    {
+        private sealed class SimulationAccess
+        {
+            public ICosmosWorks CosmosWorks { get; set; }
+            public ICWModelDoc ModelDoc { get; set; }
+            public ICWStudyManager StudyManager { get; set; }
+        }
+
+        public object CreateSimulationStudy(CreateSimulationStudyRequest request)
+        {
+            return RunSimulationOperation(
+                ErrorCodes.SimulationSetupFailed,
+                "创建静力学研究失败，请检查名称和 Simulation 环境。",
+                500,
+                () =>
+                {
+                    if (request == null)
+                    {
+                        throw SimulationArgument("缺少静力学研究参数。", "request is null.");
+                    }
+
+                    var name = ValidateSimulationText(request.study_name, "study_name", 100);
+                    var studyType = (request.study_type ?? "static").Trim().ToLowerInvariant();
+                    if (studyType != "static")
+                    {
+                        throw SimulationArgument("study_type 只支持 static。", "study_type=" + request.study_type);
+                    }
+
+                    RequirePartDocument();
+                    var access = RequireSimulationAccess();
+                    if (FindSimulationStudy(access.StudyManager, name) != null)
+                    {
+                        throw new ApiException(
+                            ErrorCodes.SimulationStudyExists,
+                            "同名静力学研究已经存在，请换一个名称。",
+                            "study_name=" + name,
+                            400);
+                    }
+
+                    int errors = 0;
+                    var study = access.StudyManager.CreateNewStudy3(
+                        name,
+                        (int)swsAnalysisStudyType_e.swsAnalysisStudyTypeStatic,
+                        0,
+                        out errors);
+                    if (errors != 0 || study == null)
+                    {
+                        throw new ApiException(
+                            ErrorCodes.SimulationSetupFailed,
+                            "SolidWorks 没有创建静力学研究，请检查研究名称和 Simulation 状态。",
+                            "CreateNewStudy3 errors=" + errors,
+                            500);
+                    }
+
+                    return new Dictionary<string, object>
+                    {
+                        { "study_name", study.Name },
+                        { "study_type", "static" },
+                        { "analysis_type_code", study.AnalysisType },
+                        { "created", true }
+                    };
+                });
+        }
+
+        public object AssignSimulationMaterial(AssignSimulationMaterialRequest request)
+        {
+            return RunSimulationOperation(
+                ErrorCodes.SimulationSetupFailed,
+                "仿真材料没有分配成功，请检查材料库名称和材料名称。",
+                500,
+                () =>
+                {
+                    if (request == null)
+                    {
+                        throw SimulationArgument("缺少仿真材料参数。", "request is null.");
+                    }
+
+                    var studyName = ValidateSimulationText(request.study_name, "study_name", 100);
+                    var materialName = ValidateSimulationText(request.material_name, "material_name", 160);
+                    var libraryPath = ValidateSimulationText(
+                        string.IsNullOrWhiteSpace(request.library_path) ? "solidworks materials" : request.library_path,
+                        "library_path",
+                        256);
+
+                    RequirePartDocument();
+                    var study = RequireSimulationStudy(studyName);
+                    var solidManager = study.SolidManager;
+                    if (solidManager == null || solidManager.ComponentCount <= 0)
+                    {
+                        throw new ApiException(
+                            ErrorCodes.SimulationSetupFailed,
+                            "当前静力学研究没有可分配材料的实体。",
+                            "Simulation SolidManager unavailable or has no components.",
+                            500);
+                    }
+
+                    int componentError = 0;
+                    var component = solidManager.GetComponentAt(0, out componentError);
+                    if (componentError != 0 || component == null)
+                    {
+                        throw new ApiException(
+                            ErrorCodes.SimulationSetupFailed,
+                            "无法读取当前仿真实体，请检查模型和静力学研究。",
+                            "GetComponentAt error=" + componentError,
+                            500);
+                    }
+
+                    var result = solidManager.SetLibraryMaterialToAllBodiesByCompName(
+                        component.ComponentName,
+                        libraryPath,
+                        materialName);
+                    if (result != 0)
+                    {
+                        throw new ApiException(
+                            ErrorCodes.SimulationSetupFailed,
+                            "SolidWorks Simulation 没有接受这个材料，请检查材料库和材料名称。",
+                            "SetLibraryMaterialToAllBodiesByCompName result=" + result,
+                            500);
+                    }
+
+                    var bodyCount = component.SolidBodyCount;
+                    if (bodyCount <= 0)
+                    {
+                        throw new ApiException(
+                            ErrorCodes.SimulationSetupFailed,
+                            "当前仿真实体没有可验证的实体材料。",
+                            "SolidBodyCount=" + bodyCount,
+                            500);
+                    }
+
+                    string verifiedName = null;
+                    for (var index = 0; index < bodyCount; index++)
+                    {
+                        int bodyError = 0;
+                        var body = component.GetSolidBodyAt(index, out bodyError);
+                        var material = body == null || bodyError != 0 ? null : body.GetSolidBodyMaterial();
+                        var actualName = material == null ? null : material.MaterialName;
+                        if (string.IsNullOrWhiteSpace(actualName) ||
+                            !string.Equals(actualName.Trim(), materialName, StringComparison.OrdinalIgnoreCase))
+                        {
+                            throw new ApiException(
+                                ErrorCodes.SimulationSetupFailed,
+                                "仿真材料回读不一致，请确认材料库中存在这个材料。",
+                                "Expected material=" + materialName + "; actual=" + (actualName ?? "null") + "; bodyError=" + bodyError,
+                                500);
+                        }
+
+                        if (verifiedName == null)
+                        {
+                            verifiedName = actualName.Trim();
+                        }
+                    }
+
+                    return new Dictionary<string, object>
+                    {
+                        { "study_name", study.Name },
+                        { "material_name", materialName },
+                        { "library_path", libraryPath },
+                        { "applied", true },
+                        { "verified_material_name", verifiedName }
+                    };
+                });
+        }
+
+        public object AddSimulationRestraint(AddSimulationRestraintRequest request)
+        {
+            return RunSimulationOperation(
+                ErrorCodes.SimulationSetupFailed,
+                "固定约束没有添加成功，请重新扫描面并检查静力学研究。",
+                500,
+                () =>
+                {
+                    if (request == null)
+                    {
+                        throw SimulationArgument("缺少固定约束参数。", "request is null.");
+                    }
+
+                    var studyName = ValidateSimulationText(request.study_name, "study_name", 100);
+                    var restraintType = (request.restraint_type ?? "fixed").Trim().ToLowerInvariant();
+                    if (restraintType != "fixed")
+                    {
+                        throw SimulationArgument("restraint_type 只支持 fixed。", "restraint_type=" + request.restraint_type);
+                    }
+
+                    var faceIds = ValidateSimulationFaceIds(request.face_ids);
+                    var doc = RequirePartDocument();
+                    var study = RequireSimulationStudy(studyName);
+                    var loadsManager = study.LoadsAndRestraintsManager;
+                    if (loadsManager == null)
+                    {
+                        throw new ApiException(
+                            ErrorCodes.SimulationSetupFailed,
+                            "无法读取载荷与约束管理器。",
+                            "LoadsAndRestraintsManager is null.",
+                            500);
+                    }
+
+                    var faces = ResolveSimulationFaces(doc, faceIds);
+                    var restraintIndex = loadsManager.Count;
+                    int errorCode = 0;
+                    var restraint = loadsManager.AddRestraint(
+                        (int)swsRestraintType_e.swsRestraintTypeFixed,
+                        faces,
+                        null,
+                        out errorCode);
+                    if (errorCode != 0 || restraint == null)
+                    {
+                        throw new ApiException(
+                            ErrorCodes.SimulationSetupFailed,
+                            "SolidWorks Simulation 没有接受这组固定约束。",
+                            "AddRestraint error=" + errorCode,
+                            500);
+                    }
+
+                    return new Dictionary<string, object>
+                    {
+                        { "study_name", study.Name },
+                        { "restraint_index", restraintIndex },
+                        { "restraint_type", "fixed" },
+                        { "face_ids", faceIds },
+                        { "applied", true }
+                    };
+                });
+        }
+
+        public object AddSimulationForce(AddSimulationForceRequest request)
+        {
+            return RunSimulationOperation(
+                ErrorCodes.SimulationSetupFailed,
+                "力载荷没有添加成功，请重新扫描面并检查静力学研究。",
+                500,
+                () =>
+                {
+                    if (request == null)
+                    {
+                        throw SimulationArgument("缺少力载荷参数。", "request is null.");
+                    }
+
+                    var studyName = ValidateSimulationText(request.study_name, "study_name", 100);
+                    var direction = (request.direction ?? "normal").Trim().ToLowerInvariant();
+                    if (direction != "normal")
+                    {
+                        throw SimulationArgument("direction 只支持 normal。", "direction=" + request.direction);
+                    }
+
+                    ValidateSimulationPositive(request.magnitude_n, "magnitude_n", 1.0e12);
+                    var faceIds = ValidateSimulationFaceIds(request.face_ids);
+                    var doc = RequirePartDocument();
+                    var study = RequireSimulationStudy(studyName);
+                    var loadsManager = study.LoadsAndRestraintsManager;
+                    if (loadsManager == null)
+                    {
+                        throw new ApiException(
+                            ErrorCodes.SimulationSetupFailed,
+                            "无法读取载荷与约束管理器。",
+                            "LoadsAndRestraintsManager is null.",
+                            500);
+                    }
+
+                    var faces = ResolveSimulationFaces(doc, faceIds);
+                    var forceIndex = loadsManager.Count;
+                    int errorCode = 0;
+                    var force = loadsManager.AddForce3(
+                        (int)swsForceType_e.swsForceTypeNormal,
+                        0,
+                        -1,
+                        0,
+                        0,
+                        0,
+                        null,
+                        null,
+                        false,
+                        false,
+                        0,
+                        0,
+                        0,
+                        request.magnitude_n,
+                        new double[] { 1.0, 1.0, 1.0, 1.0, 1.0, 1.0 },
+                        false,
+                        false,
+                        faces,
+                        null,
+                        false,
+                        out errorCode);
+                    if (errorCode != 0 || force == null)
+                    {
+                        throw new ApiException(
+                            ErrorCodes.SimulationSetupFailed,
+                            "SolidWorks Simulation 没有接受这个法向力。",
+                            "AddForce3 error=" + errorCode,
+                            500);
+                    }
+
+                    return new Dictionary<string, object>
+                    {
+                        { "study_name", study.Name },
+                        { "force_index", forceIndex },
+                        { "magnitude_n", Round(request.magnitude_n) },
+                        { "direction", "normal" },
+                        { "face_ids", faceIds },
+                        { "applied", true }
+                    };
+                });
+        }
+
+        public object CreateSimulationMesh(CreateSimulationMeshRequest request)
+        {
+            return RunSimulationOperation(
+                ErrorCodes.SimulationMeshFailed,
+                "网格划分失败，请检查单元尺寸、模型几何和静力学研究。",
+                500,
+                () =>
+                {
+                    if (request == null)
+                    {
+                        throw SimulationArgument("缺少网格参数。", "request is null.");
+                    }
+
+                    var studyName = ValidateSimulationText(request.study_name, "study_name", 100);
+                    ValidateSimulationMeshSizes(request.element_size_mm, request.tolerance_mm);
+                    RequirePartDocument();
+                    var study = RequireSimulationStudy(studyName);
+                    var mesh = study.Mesh;
+                    if (mesh == null)
+                    {
+                        throw new ApiException(
+                            ErrorCodes.SimulationMeshFailed,
+                            "无法读取静力学研究的网格对象。",
+                            "study.Mesh is null.",
+                            500);
+                    }
+
+                    var elementSize = request.element_size_mm;
+                    var tolerance = request.tolerance_mm;
+                    if (elementSize == 0.0 && tolerance == 0.0)
+                    {
+                        mesh.GetDefaultElementSizeAndTolerance(
+                            (int)swsLinearUnit_e.swsLinearUnitMillimeters,
+                            out elementSize,
+                            out tolerance);
+                    }
+
+                    var meshResult = study.CreateMesh(
+                        (int)swsLinearUnit_e.swsLinearUnitMillimeters,
+                        elementSize,
+                        tolerance);
+                    mesh = study.Mesh;
+                    if (meshResult != 0 ||
+                        mesh == null ||
+                        mesh.MeshState != (int)swsMeshState_e.swsMeshStateExistsAndCurrent ||
+                        mesh.IsMeshFailed2 ||
+                        mesh.NodeCount <= 0 ||
+                        mesh.ElementCount <= 0)
+                    {
+                        throw new ApiException(
+                            ErrorCodes.SimulationMeshFailed,
+                            "SolidWorks Simulation 没有生成可用网格，请调整尺寸或检查几何。",
+                            "CreateMesh result=" + meshResult +
+                            "; state=" + (mesh == null ? -1 : mesh.MeshState) +
+                            "; failed=" + (mesh != null && mesh.IsMeshFailed2),
+                            500);
+                    }
+
+                    var jacobianRatio = mesh.GetWorstJacobianRatio();
+                    if (double.IsNaN(jacobianRatio) || double.IsInfinity(jacobianRatio))
+                    {
+                        throw new ApiException(
+                            ErrorCodes.SimulationMeshFailed,
+                            "网格质量读数无效，请检查网格尺寸。",
+                            "GetWorstJacobianRatio returned a non-finite value.",
+                            500);
+                    }
+
+                    return new Dictionary<string, object>
+                    {
+                        { "study_name", study.Name },
+                        { "mesh_created", true },
+                        { "element_size_mm", Round(elementSize) },
+                        { "tolerance_mm", Round(tolerance) },
+                        { "node_count", mesh.NodeCount },
+                        { "element_count", mesh.ElementCount },
+                        { "worst_jacobian_ratio", Round(jacobianRatio) }
+                    };
+                });
+        }
+
+        public object RunSimulationStudy(RunSimulationStudyRequest request)
+        {
+            return RunSimulationOperation(
+                ErrorCodes.SimulationSolveFailed,
+                "求解失败，请检查材料、约束、载荷和网格后重试。",
+                500,
+                () =>
+                {
+                    if (request == null)
+                    {
+                        throw SimulationArgument("缺少求解参数。", "request is null.");
+                    }
+
+                    var studyName = ValidateSimulationText(request.study_name, "study_name", 100);
+                    RequirePartDocument();
+                    var study = RequireSimulationStudy(studyName);
+                    var mesh = study.Mesh;
+                    if (mesh == null ||
+                        mesh.MeshState != (int)swsMeshState_e.swsMeshStateExistsAndCurrent ||
+                        mesh.IsMeshFailed2)
+                    {
+                        throw new ApiException(
+                            ErrorCodes.SimulationMeshFailed,
+                            "当前没有可用网格，请先生成或重新生成网格。",
+                            "Mesh is missing, outdated, or failed before RunAnalysis.",
+                            400);
+                    }
+
+                    var watch = Stopwatch.StartNew();
+                    var solverCode = study.RunAnalysis();
+                    watch.Stop();
+                    if (solverCode != 0)
+                    {
+                        throw new ApiException(
+                            ErrorCodes.SimulationSolveFailed,
+                            "SolidWorks Simulation 求解没有成功，请检查约束、载荷、材料和网格。",
+                            "RunAnalysis error=" + solverCode,
+                            500);
+                    }
+
+                    var results = study.Results;
+                    var stepCount = results == null ? 0 : results.GetMaximumAvailableSteps();
+                    if (stepCount <= 0)
+                    {
+                        throw new ApiException(
+                            ErrorCodes.SimulationSolveFailed,
+                            "求解程序已结束，但没有可读取的结果，请重新检查设置再求解。",
+                            "study.Results is null or has no available steps.",
+                            500);
+                    }
+
+                    return new Dictionary<string, object>
+                    {
+                        { "study_name", study.Name },
+                        { "solved", true },
+                        { "solver_code", solverCode },
+                        { "elapsed_ms", watch.ElapsedMilliseconds }
+                    };
+                });
+        }
+
+        public object GetSimulationResults(GetSimulationResultsRequest request)
+        {
+            return RunSimulationOperation(
+                ErrorCodes.SimulationResultsUnavailable,
+                "读取仿真结果失败，请确认研究已经成功求解。",
+                400,
+                () =>
+                {
+                    if (request == null)
+                    {
+                        throw SimulationArgument("缺少结果查询参数。", "request is null.");
+                    }
+
+                    var studyName = ValidateSimulationText(request.study_name, "study_name", 100);
+                    if (request.step <= 0)
+                    {
+                        throw SimulationArgument("step 必须是正整数。", "step=" + request.step);
+                    }
+
+                    RequirePartDocument();
+                    var study = RequireSimulationStudy(studyName);
+                    var results = study.Results;
+                    var stepCount = results == null ? 0 : results.GetMaximumAvailableSteps();
+                    if (stepCount <= 0)
+                    {
+                        throw new ApiException(
+                            ErrorCodes.SimulationResultsUnavailable,
+                            "这个研究还没有可读取的结果，请先求解。",
+                            "study.Results is null or has no available steps.",
+                            400);
+                    }
+
+                    if (request.step > stepCount)
+                    {
+                        throw new ApiException(
+                            ErrorCodes.InvalidArgument,
+                            "step 超出可用结果步数。",
+                            "step=" + request.step + "; stepCount=" + stepCount,
+                            400);
+                    }
+
+                    int stressError = 0;
+                    var stressValues = results.GetMinMaxStress(
+                        (int)swsStressComponent_e.swsStressComponentVON,
+                        0,
+                        request.step,
+                        null,
+                        (int)swsStrengthUnit_e.swsStrengthUnitPascal,
+                        out stressError);
+                    var stress = ReadSimulationExtrema(stressValues, stressError, "GetMinMaxStress");
+
+                    int displacementError = 0;
+                    var displacementValues = results.GetMinMaxDisplacement(
+                        (int)swsDisplacementComponent_e.swsDisplacementComponentURES,
+                        request.step,
+                        null,
+                        (int)swsLinearUnit_e.swsLinearUnitMeters,
+                        out displacementError);
+                    var displacement = ReadSimulationExtrema(
+                        displacementValues,
+                        displacementError,
+                        "GetMinMaxDisplacement");
+
+                    const double PascalToMegapascal = 0.000001;
+                    return new Dictionary<string, object>
+                    {
+                        { "study_name", study.Name },
+                        { "step", request.step },
+                        { "step_count", stepCount },
+                        { "min_von_mises_mpa", Round(stress[0] * PascalToMegapascal) },
+                        { "max_von_mises_mpa", Round(stress[1] * PascalToMegapascal) },
+                        { "min_resultant_displacement_mm", Round(displacement[0] * MToMm) },
+                        { "max_resultant_displacement_mm", Round(displacement[1] * MToMm) },
+                        { "stress_unit", "MPa" },
+                        { "displacement_unit", "mm" },
+                        { "coordinate_system", "global" }
+                    };
+                });
+        }
+
+        private static object RunSimulationOperation(
+            string errorCode,
+            string message,
+            int statusCode,
+            Func<object> action)
+        {
+            try
+            {
+                return action();
+            }
+            catch (ApiException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                throw new ApiException(
+                    errorCode,
+                    message,
+                    ex.GetType().Name + ": " + ex.Message,
+                    statusCode);
+            }
+        }
+
+        private static ApiException SimulationArgument(string message, string detail)
+        {
+            return new ApiException(ErrorCodes.InvalidArgument, message, detail, 400);
+        }
+
+        private static string ValidateSimulationText(string value, string name, int maxLength)
+        {
+            var text = (value ?? string.Empty).Trim();
+            if (text.Length < 1 ||
+                text.Length > maxLength ||
+                text.IndexOfAny(new[] { '\r', '\n', '\t', '\0' }) >= 0)
+            {
+                throw SimulationArgument(
+                    name + " 必须是 1 到 " + maxLength + " 个字符的单行文本。",
+                    name + " is empty, too long, or contains control characters.");
+            }
+
+            return text;
+        }
+
+        private static List<int> ValidateSimulationFaceIds(List<int> faceIds)
+        {
+            if (faceIds == null || faceIds.Count < 1 || faceIds.Count > 100)
+            {
+                throw SimulationArgument(
+                    "face_ids 必须包含 1 到 100 个面编号。",
+                    "face_ids is null, empty, or contains more than 100 items.");
+            }
+
+            var result = new List<int>(faceIds.Count);
+            var seen = new HashSet<int>();
+            foreach (var faceId in faceIds)
+            {
+                if (faceId <= 0)
+                {
+                    throw SimulationArgument("face_ids 只能包含正整数。", "face_id=" + faceId);
+                }
+
+                if (!seen.Add(faceId))
+                {
+                    throw SimulationArgument("face_ids 不能包含重复的面编号。", "duplicate face_id=" + faceId);
+                }
+
+                result.Add(faceId);
+            }
+
+            return result;
+        }
+
+        private static void ValidateSimulationPositive(double value, string name, double maximum)
+        {
+            if (double.IsNaN(value) ||
+                double.IsInfinity(value) ||
+                value <= 0.0 ||
+                value > maximum)
+            {
+                throw SimulationArgument(
+                    name + " 必须在 0 到 " + maximum.ToString("G", CultureInfo.InvariantCulture) + " 之间且大于 0。",
+                    name + "=" + value);
+            }
+        }
+
+        private static void ValidateSimulationMeshSizes(double elementSize, double tolerance)
+        {
+            if (double.IsNaN(elementSize) ||
+                double.IsInfinity(elementSize) ||
+                double.IsNaN(tolerance) ||
+                double.IsInfinity(tolerance) ||
+                elementSize < 0.0 ||
+                tolerance < 0.0 ||
+                elementSize > 1.0e9 ||
+                tolerance > 1.0e9)
+            {
+                throw SimulationArgument(
+                    "element_size_mm 和 tolerance_mm 必须是有限的非负数，且不超过 1e9 mm。",
+                    "element_size_mm=" + elementSize + "; tolerance_mm=" + tolerance);
+            }
+
+            if ((elementSize == 0.0) != (tolerance == 0.0))
+            {
+                throw SimulationArgument(
+                    "element_size_mm 和 tolerance_mm 必须同时为 0 使用自动网格，或同时大于 0 使用自定义网格。",
+                    "element_size_mm=" + elementSize + "; tolerance_mm=" + tolerance);
+            }
+        }
+
+        private SimulationAccess RequireSimulationAccess()
+        {
+            ICwAddincallback callback = null;
+            try
+            {
+                callback = _swApp.GetAddInObject("SldWorks.Simulation") as ICwAddincallback;
+            }
+            catch (Exception ex)
+            {
+                AddinLog.Error("Failed to query SolidWorks Simulation add-in object.", ex);
+            }
+
+            if (callback == null)
+            {
+                var executablePath = _swApp.GetExecutablePath();
+                var installDirectory = string.IsNullOrWhiteSpace(executablePath)
+                    ? null
+                    : executablePath.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
+                        ? Path.GetDirectoryName(executablePath)
+                        : executablePath;
+                var addInPath = string.IsNullOrWhiteSpace(installDirectory)
+                    ? null
+                    : Path.Combine(installDirectory, "Simulation", "cosworks.dll");
+                if (!string.IsNullOrWhiteSpace(addInPath) && File.Exists(addInPath))
+                {
+                    try
+                    {
+                        _swApp.LoadAddIn(addInPath);
+                    }
+                    catch (Exception ex)
+                    {
+                        AddinLog.Error("Failed to load SolidWorks Simulation add-in.", ex);
+                    }
+
+                    try
+                    {
+                        callback = _swApp.GetAddInObject("SldWorks.Simulation") as ICwAddincallback;
+                    }
+                    catch (Exception ex)
+                    {
+                        AddinLog.Error("Failed to query SolidWorks Simulation after loading.", ex);
+                    }
+                }
+            }
+
+            ICosmosWorks cosmosWorks = null;
+            try
+            {
+                cosmosWorks = callback == null ? null : callback.CosmosWorks;
+            }
+            catch (Exception ex)
+            {
+                throw new ApiException(
+                    ErrorCodes.SimulationUnavailable,
+                    "SolidWorks Simulation 当前不可用，请检查安装、加载项和许可证。",
+                    "CosmosWorks getter failed: " + ex.Message,
+                    503);
+            }
+
+            ICWModelDoc simulationDocument = null;
+            ICWStudyManager studyManager = null;
+            try
+            {
+                simulationDocument = cosmosWorks == null ? null : cosmosWorks.ActiveDoc;
+                studyManager = simulationDocument == null ? null : simulationDocument.StudyManager;
+            }
+            catch (Exception ex)
+            {
+                throw new ApiException(
+                    ErrorCodes.SimulationUnavailable,
+                    "SolidWorks Simulation 当前无法连接活动零件，请检查加载项和许可证。",
+                    "CosmosWorks.ActiveDoc getter failed: " + ex.Message,
+                    503);
+            }
+
+            if (cosmosWorks == null || simulationDocument == null || studyManager == null)
+            {
+                throw new ApiException(
+                    ErrorCodes.SimulationUnavailable,
+                    "SolidWorks Simulation 当前不可用，请确认已安装并启用 Simulation，并检查许可证。",
+                    "Simulation add-in, active document, or study manager is unavailable.",
+                    503);
+            }
+
+            return new SimulationAccess
+            {
+                CosmosWorks = cosmosWorks,
+                ModelDoc = simulationDocument,
+                StudyManager = studyManager
+            };
+        }
+
+        private static CWStudy FindSimulationStudy(ICWStudyManager manager, string studyName)
+        {
+            for (var index = 0; index < manager.StudyCount; index++)
+            {
+                var study = manager.GetStudy(index);
+                if (study != null && string.Equals(study.Name, studyName, StringComparison.Ordinal))
+                {
+                    return study;
+                }
+            }
+
+            return null;
+        }
+
+        private CWStudy RequireSimulationStudy(string studyName)
+        {
+            var access = RequireSimulationAccess();
+            var study = FindSimulationStudy(access.StudyManager, studyName);
+            if (study == null)
+            {
+                throw new ApiException(
+                    ErrorCodes.SimulationStudyNotFound,
+                    "找不到这个静力学研究，请先创建或确认研究名称。",
+                    "study_name=" + studyName,
+                    400);
+            }
+
+            return study;
+        }
+
+        private object[] ResolveSimulationFaces(IModelDoc2 doc, List<int> faceIds)
+        {
+            doc.ClearSelection2(true);
+            try
+            {
+                SelectFaces(doc, faceIds);
+                return faceIds.Select(faceId => (object)GetCachedFace(doc, faceId)).ToArray();
+            }
+            finally
+            {
+                doc.ClearSelection2(true);
+            }
+        }
+
+        private static double[] ReadSimulationExtrema(object rawValues, int errorCode, string operation)
+        {
+            if (errorCode != 0)
+            {
+                throw new ApiException(
+                    ErrorCodes.SimulationResultsUnavailable,
+                    "读取仿真结果失败，请确认求解成功且结果仍然可用。",
+                    operation + " error=" + errorCode,
+                    400);
+            }
+
+            var values = rawValues as Array;
+            if (values == null || values.Length < 4)
+            {
+                throw new ApiException(
+                    ErrorCodes.SimulationResultsUnavailable,
+                    "仿真结果数据不完整，请重新求解后再读取。",
+                    operation + " did not return at least four values.",
+                    400);
+            }
+
+            var minimum = Convert.ToDouble(values.GetValue(1), CultureInfo.InvariantCulture);
+            var maximum = Convert.ToDouble(values.GetValue(3), CultureInfo.InvariantCulture);
+            if (double.IsNaN(minimum) ||
+                double.IsInfinity(minimum) ||
+                double.IsNaN(maximum) ||
+                double.IsInfinity(maximum))
+            {
+                throw new ApiException(
+                    ErrorCodes.SimulationResultsUnavailable,
+                    "仿真结果包含无效数值，请重新求解。",
+                    operation + " returned non-finite minimum or maximum.",
+                    400);
+            }
+
+            return new[] { minimum, maximum };
+        }
+    }
+}

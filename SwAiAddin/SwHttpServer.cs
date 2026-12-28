@@ -15,6 +15,7 @@ namespace SwAiAddin
         private const string Prefix = "http://127.0.0.1:5100/";
         private const int MaxRequestBodyBytes = 1024 * 1024;
         private static readonly TimeSpan DispatchTimeout = TimeSpan.FromSeconds(300);
+        private static readonly TimeSpan SimulationSolveTimeout = TimeSpan.FromSeconds(1800);
         private static readonly TimeSpan GateTimeout = TimeSpan.FromSeconds(30);
 
         private readonly SwController _controller;
@@ -153,7 +154,10 @@ namespace SwAiAddin
 
                 var body = ReadBody(context.Request);
                 var path = context.Request.Url.AbsolutePath.ToLowerInvariant();
-                var data = ExecuteOnMainThread(() => RouteCommand(path, body));
+                var timeout = string.Equals(path, "/run_simulation_study", StringComparison.Ordinal)
+                    ? SimulationSolveTimeout
+                    : DispatchTimeout;
+                var data = ExecuteOnMainThread(() => RouteCommand(path, body), timeout);
                 return ApiResponse.Success(data);
             }
             catch (ApiException ex)
@@ -190,7 +194,8 @@ namespace SwAiAddin
                 ?? RouteView(path, body)
                 ?? RouteDrawing(path, body)
                 ?? RouteEngineeringCommands(path, body)
-                ?? RouteValidationCommands(path, body);
+                ?? RouteValidationCommands(path, body)
+                ?? RouteSimulationCommands(path, body);
             if (result == null)
             {
                 throw new ApiException(

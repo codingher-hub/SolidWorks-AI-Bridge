@@ -27,6 +27,13 @@ namespace SwAiAddin
         public const string ReferenceNotFound = "REFERENCE_NOT_FOUND";
         public const string MaterialNotFound = "MATERIAL_NOT_FOUND";
         public const string FeatureMutationFailed = "FEATURE_MUTATION_FAILED";
+        public const string SimulationUnavailable = "SIMULATION_UNAVAILABLE";
+        public const string SimulationStudyExists = "SIMULATION_STUDY_EXISTS";
+        public const string SimulationStudyNotFound = "SIMULATION_STUDY_NOT_FOUND";
+        public const string SimulationSetupFailed = "SIMULATION_SETUP_FAILED";
+        public const string SimulationMeshFailed = "SIMULATION_MESH_FAILED";
+        public const string SimulationSolveFailed = "SIMULATION_SOLVE_FAILED";
+        public const string SimulationResultsUnavailable = "SIMULATION_RESULTS_UNAVAILABLE";
     }
 
     internal sealed class ApiException : Exception
