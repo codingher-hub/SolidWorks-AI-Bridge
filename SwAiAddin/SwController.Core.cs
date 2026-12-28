@@ -15,6 +15,7 @@ namespace SwAiAddin
         private const double MmToM = 0.001;
         private const double MToMm = 1000.0;
         private const double M2ToMm2 = 1000000.0;
+        private const double MpaToPa = 1000000.0;
         private const double DegToRad = Math.PI / 180.0;
 
         private readonly ISldWorks _swApp;

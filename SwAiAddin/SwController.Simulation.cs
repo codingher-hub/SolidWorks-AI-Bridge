@@ -317,6 +317,96 @@ namespace SwAiAddin
                 });
         }
 
+        public object AddSimulationPressure(AddSimulationPressureRequest request)
+        {
+            return RunSimulationOperation(
+                ErrorCodes.SimulationSetupFailed,
+                "压力载荷没有添加成功，请重新扫描面并检查静力学研究。",
+                500,
+                () =>
+                {
+                    if (request == null)
+                    {
+                        throw SimulationArgument("缺少压力载荷参数。", "request is null.");
+                    }
+
+                    var studyName = ValidateSimulationText(request.study_name, "study_name", 100);
+                    var direction = (request.direction ?? "normal").Trim().ToLowerInvariant();
+                    if (direction != "normal")
+                    {
+                        throw SimulationArgument("direction 只支持 normal。", "direction=" + request.direction);
+                    }
+
+                    ValidateSimulationPositive(request.pressure_mpa, "pressure_mpa", 1.0e9);
+                    var faceIds = ValidateSimulationFaceIds(request.face_ids);
+                    var doc = RequirePartDocument();
+                    var study = RequireSimulationStudy(studyName);
+                    var loadsManager = study.LoadsAndRestraintsManager;
+                    if (loadsManager == null)
+                    {
+                        throw new ApiException(
+                            ErrorCodes.SimulationSetupFailed,
+                            "无法读取载荷与约束管理器。",
+                            "LoadsAndRestraintsManager is null.",
+                            500);
+                    }
+
+                    var faces = ResolveSimulationFaces(doc, faceIds);
+                    var pressureIndex = loadsManager.Count;
+                    int errorCode = 0;
+                    var pressure = loadsManager.AddPressure(
+                        (int)swsPressureType_e.swsPressureTypeNormal,
+                        faces,
+                        null,
+                        out errorCode);
+                    if (errorCode != 0 || pressure == null)
+                    {
+                        throw new ApiException(
+                            ErrorCodes.SimulationSetupFailed,
+                            "SolidWorks Simulation 没有接受这个法向压力。",
+                            "AddPressure error=" + errorCode,
+                            500);
+                    }
+
+                    var signedPressureMpa = request.reverse ? -request.pressure_mpa : request.pressure_mpa;
+                    var pressurePa = signedPressureMpa * MpaToPa;
+                    pressure.PressureBeginEdit();
+                    pressure.Unit = (int)swsStrengthUnit_e.swsStrengthUnitPascal;
+                    pressure.Value = pressurePa;
+
+                    var endError = pressure.PressureEndEdit();
+                    if (endError != (int)swsPressureEndEditError_e.swsPressureEndEditErrorSuccessful)
+                    {
+                        throw new ApiException(
+                            ErrorCodes.SimulationSetupFailed,
+                            "压力载荷没有保存成功，请检查面选择和压力参数。",
+                            "PressureEndEdit error=" + endError,
+                            500);
+                    }
+
+                    if (pressure.Unit != (int)swsStrengthUnit_e.swsStrengthUnitPascal ||
+                        Math.Abs(pressure.Value - pressurePa) > 1e-6)
+                    {
+                        throw new ApiException(
+                            ErrorCodes.SimulationSetupFailed,
+                            "压力载荷数值没有保存成功，请检查面选择和压力参数。",
+                            "Pressure readback unit=" + pressure.Unit + "; value=" + pressure.Value,
+                            500);
+                    }
+
+                    return new Dictionary<string, object>
+                    {
+                        { "study_name", study.Name },
+                        { "pressure_index", pressureIndex },
+                        { "pressure_mpa", Round(request.pressure_mpa) },
+                        { "direction", "normal" },
+                        { "reverse", request.reverse },
+                        { "face_ids", faceIds },
+                        { "applied", true }
+                    };
+                });
+        }
+
         public object CreateSimulationMesh(CreateSimulationMeshRequest request)
         {
             return RunSimulationOperation(

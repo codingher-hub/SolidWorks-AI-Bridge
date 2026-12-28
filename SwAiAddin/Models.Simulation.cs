@@ -31,6 +31,15 @@ namespace SwAiAddin
         public bool reverse { get; set; }
     }
 
+    internal sealed class AddSimulationPressureRequest
+    {
+        public string study_name { get; set; }
+        public List<int> face_ids { get; set; }
+        public double pressure_mpa { get; set; }
+        public string direction { get; set; } = "normal";
+        public bool reverse { get; set; }
+    }
+
     internal sealed class CreateSimulationMeshRequest
     {
         public string study_name { get; set; }

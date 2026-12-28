@@ -173,6 +173,44 @@ def add_simulation_force(
 
 
 @mcp.tool()
+def add_simulation_pressure(
+    study_name: str,
+    face_ids: list[int],
+    pressure_mpa: float,
+    direction: str = "normal",
+    reverse: bool = False,
+) -> str:
+    """使用最近一次扫描得到的面编号，沿面法向施加压力；压力值为 MPa。"""
+    study = _required_text(study_name, "study_name")
+    selected = _choice(direction, "direction", {"normal"})
+    faces = _face_ids(face_ids)
+    if not isinstance(reverse, bool):
+        raise ValueError("reverse 必须是布尔值。")
+    pressure = _number(pressure_mpa, "pressure_mpa")
+    if not 0.0 < pressure <= 1e9:
+        raise ValueError("pressure_mpa 必须大于 0 且不超过 1e9。")
+    payload = {
+        "study_name": study,
+        "face_ids": faces,
+        "pressure_mpa": pressure,
+        "direction": selected,
+        "reverse": reverse,
+    }
+    _log(
+        f"add_simulation_pressure study_name={study} face_count={len(faces)} "
+        f"pressure_mpa={pressure:g} reverse={reverse}"
+    )
+    data = bridge.call_sw("/add_simulation_pressure", payload, MODEL_TIMEOUT)
+    face_text = "、".join(str(value) for value in data.get("face_ids", faces))
+    actual_reverse = data.get("reverse", reverse)
+    reverse_text = "反向" if actual_reverse else ""
+    return (
+        f"已在研究“{data.get('study_name', study)}”中为面 {face_text} "
+        f"沿面法向{reverse_text}施加 {_display_number(data.get('pressure_mpa', pressure))} MPa 的压力。"
+    )
+
+
+@mcp.tool()
 def create_simulation_mesh(
     study_name: str,
     element_size_mm: float = 0.0,

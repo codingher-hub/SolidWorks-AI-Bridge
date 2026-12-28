@@ -92,6 +92,58 @@ class SimulationToolTests(unittest.TestCase):
         self.assertIn("反向", text)
 
     @patch("bridge.call_sw")
+    def test_pressure_payloads_and_readable_text(self, call_sw):
+        call_sw.return_value = {
+            "study_name": "Case A",
+            "pressure_index": 2,
+            "face_ids": [3],
+            "pressure_mpa": 5.0,
+            "direction": "normal",
+            "reverse": False,
+            "applied": True,
+        }
+        text = server.add_simulation_pressure(" Case A ", [3], 5)
+        call_sw.assert_called_with(
+            "/add_simulation_pressure",
+            {
+                "study_name": "Case A",
+                "face_ids": [3],
+                "pressure_mpa": 5.0,
+                "direction": "normal",
+                "reverse": False,
+            },
+            bridge.MODEL_TIMEOUT,
+        )
+        self.assertIn("Case A", text)
+        self.assertIn("5 MPa", text)
+        self.assertNotIn("反向", text)
+
+        call_sw.return_value = {
+            "study_name": "Case A",
+            "pressure_index": 3,
+            "face_ids": [3, 8],
+            "pressure_mpa": 2.5,
+            "direction": "normal",
+            "reverse": True,
+            "applied": True,
+        }
+        text = server.add_simulation_pressure("Case A", [3, 8], 2.5, reverse=True)
+        call_sw.assert_called_with(
+            "/add_simulation_pressure",
+            {
+                "study_name": "Case A",
+                "face_ids": [3, 8],
+                "pressure_mpa": 2.5,
+                "direction": "normal",
+                "reverse": True,
+            },
+            bridge.MODEL_TIMEOUT,
+        )
+        self.assertIn("3、8", text)
+        self.assertIn("2.5 MPa", text)
+        self.assertIn("反向", text)
+
+    @patch("bridge.call_sw")
     def test_mesh_auto_and_custom(self, call_sw):
         call_sw.return_value = {
             "study_name": "Case A",
@@ -234,6 +286,33 @@ class SimulationToolTests(unittest.TestCase):
             with self.subTest(reverse=reverse), self.assertRaises(ValueError):
                 server.add_simulation_force("Case", [1], 100, reverse=reverse)
 
+        for name in ("", "   ", "bad\nname", "bad\tname", None, 123):
+            with self.subTest(pressure_name=name), self.assertRaises(ValueError):
+                server.add_simulation_pressure(name, [1], 5)
+        for face_ids in ([], [0], [-1], [True], [1.0], [1, 1], list(range(1, 102)), "1"):
+            with self.subTest(pressure_face_ids=face_ids), self.assertRaises(ValueError):
+                server.add_simulation_pressure("Case", face_ids, 5)
+        for pressure in (
+            0,
+            -1,
+            float("nan"),
+            float("inf"),
+            float("-inf"),
+            1e9 + 1,
+            True,
+            "bad",
+            [],
+            None,
+        ):
+            with self.subTest(pressure=pressure), self.assertRaises(ValueError):
+                server.add_simulation_pressure("Case", [1], pressure)
+        for direction in ("global", "", 1, None):
+            with self.subTest(pressure_direction=direction), self.assertRaises(ValueError):
+                server.add_simulation_pressure("Case", [1], 5, direction)
+        for reverse in (1, 0, "true", "false", None):
+            with self.subTest(pressure_reverse=reverse), self.assertRaises(ValueError):
+                server.add_simulation_pressure("Case", [1], 5, reverse=reverse)
+
         for element_size, tolerance in (
             (0.0, 1.0),
             (1.0, 0.0),
@@ -268,6 +347,11 @@ class SimulationToolTests(unittest.TestCase):
             server.get_simulation_results("Case")
         self.assertEqual("SIMULATION_SOLVE_FAILED", result_error.exception.code)
 
+        call_sw.side_effect = server.SolidWorksError("SIMULATION_UNAVAILABLE", "Simulation 不可用")
+        with self.assertRaises(server.SolidWorksError) as pressure_error:
+            server.add_simulation_pressure("Case", [1], 5)
+        self.assertEqual("SIMULATION_UNAVAILABLE", pressure_error.exception.code)
+
     def test_simulation_tools_are_registered(self):
         names = {tool.name for tool in server.mcp._tool_manager.list_tools()}
         expected = {
@@ -275,6 +359,7 @@ class SimulationToolTests(unittest.TestCase):
             "assign_simulation_material",
             "add_simulation_restraint",
             "add_simulation_force",
+            "add_simulation_pressure",
             "create_simulation_mesh",
             "run_simulation_study",
             "get_simulation_results",

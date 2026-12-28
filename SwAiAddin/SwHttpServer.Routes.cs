@@ -269,6 +269,8 @@ namespace SwAiAddin
                     return _controller.AddSimulationRestraint(Json.Deserialize<AddSimulationRestraintRequest>(body));
                 case "/add_simulation_force":
                     return _controller.AddSimulationForce(Json.Deserialize<AddSimulationForceRequest>(body));
+                case "/add_simulation_pressure":
+                    return _controller.AddSimulationPressure(Json.Deserialize<AddSimulationPressureRequest>(body));
                 case "/create_simulation_mesh":
                     return _controller.CreateSimulationMesh(Json.Deserialize<CreateSimulationMeshRequest>(body));
                 case "/run_simulation_study":
