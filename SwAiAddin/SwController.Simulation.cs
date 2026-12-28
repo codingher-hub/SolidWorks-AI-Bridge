@@ -287,7 +287,7 @@ namespace SwAiAddin
                         0,
                         0,
                         0,
-                        request.magnitude_n,
+                        request.reverse ? -request.magnitude_n : request.magnitude_n,
                         new double[] { 1.0, 1.0, 1.0, 1.0, 1.0, 1.0 },
                         false,
                         false,
@@ -310,6 +310,7 @@ namespace SwAiAddin
                         { "force_index", forceIndex },
                         { "magnitude_n", Round(request.magnitude_n) },
                         { "direction", "normal" },
+                        { "reverse", request.reverse },
                         { "face_ids", faceIds },
                         { "applied", true }
                     };
@@ -499,9 +500,11 @@ namespace SwAiAddin
                             400);
                     }
 
+                    var stressComponent = ResolveSimulationStressComponent(request.stress_component);
+                    var displacementComponent = ResolveSimulationDisplacementComponent(request.displacement_component);
                     int stressError = 0;
                     var stressValues = results.GetMinMaxStress(
-                        (int)swsStressComponent_e.swsStressComponentVON,
+                        stressComponent.Code,
                         0,
                         request.step,
                         null,
@@ -511,7 +514,7 @@ namespace SwAiAddin
 
                     int displacementError = 0;
                     var displacementValues = results.GetMinMaxDisplacement(
-                        (int)swsDisplacementComponent_e.swsDisplacementComponentURES,
+                        displacementComponent.Code,
                         request.step,
                         null,
                         (int)swsLinearUnit_e.swsLinearUnitMeters,
@@ -521,21 +524,101 @@ namespace SwAiAddin
                         displacementError,
                         "GetMinMaxDisplacement");
 
-                    const double PascalToMegapascal = 0.000001;
-                    return new Dictionary<string, object>
+                    var response = new Dictionary<string, object>
                     {
                         { "study_name", study.Name },
                         { "step", request.step },
                         { "step_count", stepCount },
-                        { "min_von_mises_mpa", Round(stress[0] * PascalToMegapascal) },
-                        { "max_von_mises_mpa", Round(stress[1] * PascalToMegapascal) },
-                        { "min_resultant_displacement_mm", Round(displacement[0] * MToMm) },
-                        { "max_resultant_displacement_mm", Round(displacement[1] * MToMm) },
+                        { "stress_component", stressComponent.Name },
+                        { "min_stress_mpa", Round(stress[0] * 0.000001) },
+                        { "max_stress_mpa", Round(stress[1] * 0.000001) },
+                        { "displacement_component", displacementComponent.Name },
+                        { "min_displacement_mm", Round(displacement[0] * MToMm) },
+                        { "max_displacement_mm", Round(displacement[1] * MToMm) },
                         { "stress_unit", "MPa" },
                         { "displacement_unit", "mm" },
                         { "coordinate_system", "global" }
                     };
+                    if (stressComponent.Name == "von_mises")
+                    {
+                        response["min_von_mises_mpa"] = response["min_stress_mpa"];
+                        response["max_von_mises_mpa"] = response["max_stress_mpa"];
+                    }
+
+                    if (displacementComponent.Name == "resultant")
+                    {
+                        response["min_resultant_displacement_mm"] = response["min_displacement_mm"];
+                        response["max_resultant_displacement_mm"] = response["max_displacement_mm"];
+                    }
+
+                    return response;
                 });
+        }
+
+        private sealed class SimulationResultComponent
+        {
+            public string Name { get; set; }
+            public int Code { get; set; }
+        }
+
+        private static SimulationResultComponent ResolveSimulationStressComponent(string value)
+        {
+            var name = string.IsNullOrWhiteSpace(value) ? "von_mises" : value.Trim().ToLowerInvariant();
+            switch (name)
+            {
+                case "von_mises":
+                    return new SimulationResultComponent { Name = name, Code = (int)swsStressComponent_e.swsStressComponentVON };
+                case "sx":
+                    return new SimulationResultComponent { Name = name, Code = (int)swsStressComponent_e.swsStressComponentSX };
+                case "sy":
+                    return new SimulationResultComponent { Name = name, Code = (int)swsStressComponent_e.swsStressComponentSY };
+                case "sz":
+                    return new SimulationResultComponent { Name = name, Code = (int)swsStressComponent_e.swsStressComponentSZ };
+                case "txy":
+                    return new SimulationResultComponent { Name = name, Code = (int)swsStressComponent_e.swsStressComponentTXY };
+                case "txz":
+                    return new SimulationResultComponent { Name = name, Code = (int)swsStressComponent_e.swsStressComponentTXZ };
+                case "tyz":
+                    return new SimulationResultComponent { Name = name, Code = (int)swsStressComponent_e.swsStressComponentTYZ };
+                case "p1":
+                    return new SimulationResultComponent { Name = name, Code = (int)swsStressComponent_e.swsStressComponentP1 };
+                case "p2":
+                    return new SimulationResultComponent { Name = name, Code = (int)swsStressComponent_e.swsStressComponentP2 };
+                case "p3":
+                    return new SimulationResultComponent { Name = name, Code = (int)swsStressComponent_e.swsStressComponentP3 };
+                case "int":
+                    return new SimulationResultComponent { Name = name, Code = (int)swsStressComponent_e.swsStressComponentINT };
+                case "tri":
+                    return new SimulationResultComponent { Name = name, Code = (int)swsStressComponent_e.swsStressComponentTRI };
+                default:
+                    throw SimulationArgument(
+                        "stress_component 不受支持。",
+                        "stress_component=" + value + "; allowed=von_mises,sx,sy,sz,txy,txz,tyz,p1,p2,p3,int,tri");
+            }
+        }
+
+        private static SimulationResultComponent ResolveSimulationDisplacementComponent(string value)
+        {
+            var name = string.IsNullOrWhiteSpace(value) ? "resultant" : value.Trim().ToLowerInvariant();
+            switch (name)
+            {
+                case "resultant":
+                    return new SimulationResultComponent
+                    {
+                        Name = name,
+                        Code = (int)swsDisplacementComponent_e.swsDisplacementComponentURES
+                    };
+                case "ux":
+                    return new SimulationResultComponent { Name = name, Code = (int)swsDisplacementComponent_e.swsDisplacementComponentUX };
+                case "uy":
+                    return new SimulationResultComponent { Name = name, Code = (int)swsDisplacementComponent_e.swsDisplacementComponentUY };
+                case "uz":
+                    return new SimulationResultComponent { Name = name, Code = (int)swsDisplacementComponent_e.swsDisplacementComponentUZ };
+                default:
+                    throw SimulationArgument(
+                        "displacement_component 不受支持。",
+                        "displacement_component=" + value + "; allowed=resultant,ux,uy,uz");
+            }
         }
 
         private static object RunSimulationOperation(

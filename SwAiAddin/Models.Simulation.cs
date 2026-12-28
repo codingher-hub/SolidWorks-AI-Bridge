@@ -28,6 +28,7 @@ namespace SwAiAddin
         public List<int> face_ids { get; set; }
         public double magnitude_n { get; set; }
         public string direction { get; set; } = "normal";
+        public bool reverse { get; set; }
     }
 
     internal sealed class CreateSimulationMeshRequest
@@ -46,5 +47,7 @@ namespace SwAiAddin
     {
         public string study_name { get; set; }
         public int step { get; set; } = 1;
+        public string stress_component { get; set; } = "von_mises";
+        public string displacement_component { get; set; } = "resultant";
     }
 }

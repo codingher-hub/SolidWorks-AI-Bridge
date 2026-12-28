@@ -58,10 +58,38 @@ class SimulationToolTests(unittest.TestCase):
         text = server.add_simulation_force("Case A", [7], 10000)
         call_sw.assert_called_with(
             "/add_simulation_force",
-            {"study_name": "Case A", "face_ids": [7], "magnitude_n": 10000.0, "direction": "normal"},
+            {
+                "study_name": "Case A",
+                "face_ids": [7],
+                "magnitude_n": 10000.0,
+                "direction": "normal",
+                "reverse": False,
+            },
             bridge.MODEL_TIMEOUT,
         )
         self.assertIn("10000 N", text)
+
+        call_sw.return_value = {
+            "study_name": "Case A",
+            "face_ids": [7],
+            "magnitude_n": 10000.0,
+            "direction": "normal",
+            "reverse": True,
+            "applied": True,
+        }
+        text = server.add_simulation_force("Case A", [7], 10000, reverse=True)
+        call_sw.assert_called_with(
+            "/add_simulation_force",
+            {
+                "study_name": "Case A",
+                "face_ids": [7],
+                "magnitude_n": 10000.0,
+                "direction": "normal",
+                "reverse": True,
+            },
+            bridge.MODEL_TIMEOUT,
+        )
+        self.assertIn("反向", text)
 
     @patch("bridge.call_sw")
     def test_mesh_auto_and_custom(self, call_sw):
@@ -115,13 +143,73 @@ class SimulationToolTests(unittest.TestCase):
         text = server.get_simulation_results("Case A", 2)
         call_sw.assert_called_with(
             "/get_simulation_results",
-            {"study_name": "Case A", "step": 2},
+            {
+                "study_name": "Case A",
+                "step": 2,
+                "stress_component": "von_mises",
+                "displacement_component": "resultant",
+            },
             bridge.QUERY_TIMEOUT,
         )
         self.assertIn("25.681", text)
         self.assertIn("67.139 MPa", text)
         self.assertIn("0.025 mm", text)
         self.assertIn("全局坐标", text)
+
+    @patch("bridge.call_sw")
+    def test_result_components_and_generic_fields(self, call_sw):
+        call_sw.return_value = {
+            "study_name": "Case A",
+            "step": 1,
+            "step_count": 1,
+            "stress_component": "sx",
+            "min_stress_mpa": 42.59,
+            "max_stress_mpa": 81.589,
+            "displacement_component": "ux",
+            "min_displacement_mm": 0.0,
+            "max_displacement_mm": 0.024893,
+        }
+        text = server.get_simulation_results("Case A", 1, "SX", "UX")
+        call_sw.assert_called_with(
+            "/get_simulation_results",
+            {
+                "study_name": "Case A",
+                "step": 1,
+                "stress_component": "sx",
+                "displacement_component": "ux",
+            },
+            bridge.QUERY_TIMEOUT,
+        )
+        self.assertIn("SX 应力", text)
+        self.assertIn("81.589 MPa", text)
+        self.assertIn("X 向位移", text)
+        self.assertIn("0.025 mm", text)
+
+        for stress_component in simulation.STRESS_COMPONENTS:
+            call_sw.return_value = {
+                "study_name": "Case A",
+                "stress_component": stress_component,
+                "min_stress_mpa": 1.0,
+                "max_stress_mpa": 2.0,
+                "displacement_component": "resultant",
+                "min_displacement_mm": 0.0,
+                "max_displacement_mm": 0.1,
+            }
+            server.get_simulation_results("Case A", stress_component=stress_component)
+            self.assertEqual(stress_component, call_sw.call_args.args[1]["stress_component"])
+
+        for displacement_component in simulation.DISPLACEMENT_COMPONENTS:
+            call_sw.return_value = {
+                "study_name": "Case A",
+                "stress_component": "von_mises",
+                "min_stress_mpa": 1.0,
+                "max_stress_mpa": 2.0,
+                "displacement_component": displacement_component,
+                "min_displacement_mm": 0.0,
+                "max_displacement_mm": 0.1,
+            }
+            server.get_simulation_results("Case A", displacement_component=displacement_component)
+            self.assertEqual(displacement_component, call_sw.call_args.args[1]["displacement_component"])
 
     @patch("bridge.call_sw")
     def test_invalid_arguments_are_rejected_before_http(self, call_sw):
@@ -142,6 +230,9 @@ class SimulationToolTests(unittest.TestCase):
                 server.add_simulation_force("Case", [1], magnitude)
         with self.assertRaises(ValueError):
             server.add_simulation_force("Case", [1], 100, "global")
+        for reverse in (1, 0, "yes", "no", None):
+            with self.subTest(reverse=reverse), self.assertRaises(ValueError):
+                server.add_simulation_force("Case", [1], 100, reverse=reverse)
 
         for element_size, tolerance in (
             (0.0, 1.0),
@@ -158,6 +249,12 @@ class SimulationToolTests(unittest.TestCase):
         for step in (0, -1, 1.5, True, "1"):
             with self.subTest(step=step), self.assertRaises(ValueError):
                 server.get_simulation_results("Case", step)
+        for stress_component in ("", "principal", 1, None):
+            with self.subTest(stress_component=stress_component), self.assertRaises(ValueError):
+                server.get_simulation_results("Case", stress_component=stress_component)
+        for displacement_component in ("", "radial", 1, None):
+            with self.subTest(displacement_component=displacement_component), self.assertRaises(ValueError):
+                server.get_simulation_results("Case", displacement_component=displacement_component)
         call_sw.assert_not_called()
 
     @patch("bridge.call_sw")

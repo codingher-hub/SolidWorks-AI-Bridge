@@ -6,6 +6,28 @@ from app import mcp
 from bridge import MODEL_TIMEOUT, QUERY_TIMEOUT, _log
 
 SIMULATION_TIMEOUT = 900.0
+STRESS_COMPONENTS = {"von_mises", "sx", "sy", "sz", "txy", "txz", "tyz", "p1", "p2", "p3", "int", "tri"}
+DISPLACEMENT_COMPONENTS = {"resultant", "ux", "uy", "uz"}
+STRESS_LABELS = {
+    "von_mises": "von Mises 等效应力",
+    "sx": "SX 应力",
+    "sy": "SY 应力",
+    "sz": "SZ 应力",
+    "txy": "TXY 应力",
+    "txz": "TXZ 应力",
+    "tyz": "TYZ 应力",
+    "p1": "P1 主应力",
+    "p2": "P2 主应力",
+    "p3": "P3 主应力",
+    "int": "应力强度",
+    "tri": "Tresca 应力",
+}
+DISPLACEMENT_LABELS = {
+    "resultant": "合位移",
+    "ux": "X 向位移",
+    "uy": "Y 向位移",
+    "uz": "Z 向位移",
+}
 
 
 def _required_text(value: Any, field: str, limit: int = 160) -> str:
@@ -118,11 +140,14 @@ def add_simulation_force(
     face_ids: list[int],
     magnitude_n: float,
     direction: str = "normal",
+    reverse: bool = False,
 ) -> str:
     """使用最近一次扫描得到的面编号，沿面法向施加力；力值为牛顿。"""
     study = _required_text(study_name, "study_name")
     selected = _choice(direction, "direction", {"normal"})
     faces = _face_ids(face_ids)
+    if not isinstance(reverse, bool):
+        raise ValueError("reverse 必须是布尔值。")
     magnitude = _number(magnitude_n, "magnitude_n")
     if not 0.0 < magnitude <= 1e12:
         raise ValueError("magnitude_n 必须大于 0 且不超过 1e12。")
@@ -131,13 +156,19 @@ def add_simulation_force(
         "face_ids": faces,
         "magnitude_n": magnitude,
         "direction": selected,
+        "reverse": reverse,
     }
-    _log(f"add_simulation_force study_name={study} face_count={len(faces)} magnitude_n={magnitude:g}")
+    _log(
+        f"add_simulation_force study_name={study} face_count={len(faces)} "
+        f"magnitude_n={magnitude:g} reverse={reverse}"
+    )
     data = bridge.call_sw("/add_simulation_force", payload, MODEL_TIMEOUT)
     face_text = "、".join(str(value) for value in data.get("face_ids", faces))
+    actual_reverse = data.get("reverse", reverse)
+    reverse_text = "反向" if actual_reverse else ""
     return (
         f"已在研究“{data.get('study_name', study)}”中为面 {face_text} "
-        f"沿面法向施加 {_display_number(data.get('magnitude_n', magnitude))} N 的力。"
+        f"沿面法向{reverse_text}施加 {_display_number(data.get('magnitude_n', magnitude))} N 的力。"
     )
 
 
@@ -181,20 +212,47 @@ def run_simulation_study(study_name: str) -> str:
 
 
 @mcp.tool()
-def get_simulation_results(study_name: str, step: int = 1) -> str:
-    """读取指定研究某一步的最大/最小 von Mises 应力和合位移；应力和位移均来自全局结果。"""
+def get_simulation_results(
+    study_name: str,
+    step: int = 1,
+    stress_component: str = "von_mises",
+    displacement_component: str = "resultant",
+) -> str:
+    """读取指定研究某一步的应力与位移极值，可选择应力和位移分量；默认返回 von Mises 等效应力和合位移。"""
     study = _required_text(study_name, "study_name")
     if isinstance(step, bool) or not isinstance(step, int) or step < 1:
         raise ValueError("step 必须是正整数。")
-    payload = {"study_name": study, "step": step}
-    _log(f"get_simulation_results study_name={study} step={step}")
+    stress = _choice(stress_component, "stress_component", STRESS_COMPONENTS)
+    displacement = _choice(displacement_component, "displacement_component", DISPLACEMENT_COMPONENTS)
+    payload = {
+        "study_name": study,
+        "step": step,
+        "stress_component": stress,
+        "displacement_component": displacement,
+    }
+    _log(
+        f"get_simulation_results study_name={study} step={step} "
+        f"stress_component={stress} displacement_component={displacement}"
+    )
     data = bridge.call_sw("/get_simulation_results", payload, QUERY_TIMEOUT)
-    stress_min = _display_number(data.get("min_von_mises_mpa"))
-    stress_max = _display_number(data.get("max_von_mises_mpa"))
-    displacement_min = _display_number(data.get("min_resultant_displacement_mm"))
-    displacement_max = _display_number(data.get("max_resultant_displacement_mm"))
+    stress_name = data.get("stress_component", stress)
+    displacement_name = data.get("displacement_component", displacement)
+    stress_min_value = data.get("min_stress_mpa")
+    stress_max_value = data.get("max_stress_mpa")
+    if stress_min_value is None:
+        stress_min_value = data.get("min_von_mises_mpa")
+    if stress_max_value is None:
+        stress_max_value = data.get("max_von_mises_mpa")
+    displacement_min_value = data.get("min_displacement_mm")
+    displacement_max_value = data.get("max_displacement_mm")
+    if displacement_min_value is None:
+        displacement_min_value = data.get("min_resultant_displacement_mm")
+    if displacement_max_value is None:
+        displacement_max_value = data.get("max_resultant_displacement_mm")
+    stress_label = STRESS_LABELS.get(stress_name, stress_name)
+    displacement_label = DISPLACEMENT_LABELS.get(displacement_name, displacement_name)
     return (
         f"研究“{data.get('study_name', study)}”第 {data.get('step', step)} 步结果："
-        f"等效应力 {stress_min} 至 {stress_max} MPa，"
-        f"合位移 {displacement_min} 至 {displacement_max} mm，全局坐标。"
+        f"{stress_label} {_display_number(stress_min_value)} 至 {_display_number(stress_max_value)} MPa，"
+        f"{displacement_label} {_display_number(displacement_min_value)} 至 {_display_number(displacement_max_value)} mm，全局坐标。"
     )
