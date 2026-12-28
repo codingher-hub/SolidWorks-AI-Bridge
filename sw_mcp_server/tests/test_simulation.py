@@ -92,6 +92,42 @@ class SimulationToolTests(unittest.TestCase):
         self.assertIn("反向", text)
 
     @patch("bridge.call_sw")
+    def test_restraint_types_payloads_and_labels(self, call_sw):
+        for restraint_type, label in (
+            ("roller", "滚轮/滑动约束"),
+            ("symmetric", "对称约束"),
+            ("hinge", "铰接约束"),
+        ):
+            with self.subTest(restraint_type=restraint_type):
+                call_sw.return_value = {
+                    "study_name": "Case A",
+                    "face_ids": [2],
+                    "restraint_type": restraint_type,
+                    "applied": True,
+                }
+                text = server.add_simulation_restraint("Case A", [2], restraint_type)
+                call_sw.assert_called_with(
+                    "/add_simulation_restraint",
+                    {"study_name": "Case A", "face_ids": [2], "restraint_type": restraint_type},
+                    bridge.MODEL_TIMEOUT,
+                )
+                self.assertIn(label, text)
+
+        call_sw.return_value = {
+            "study_name": "Case A",
+            "face_ids": [2],
+            "restraint_type": "roller",
+            "applied": True,
+        }
+        text = server.add_simulation_restraint(" Case A ", [2], " Roller ")
+        call_sw.assert_called_with(
+            "/add_simulation_restraint",
+            {"study_name": "Case A", "face_ids": [2], "restraint_type": "roller"},
+            bridge.MODEL_TIMEOUT,
+        )
+        self.assertIn("滚轮/滑动约束", text)
+
+    @patch("bridge.call_sw")
     def test_pressure_payloads_and_readable_text(self, call_sw):
         call_sw.return_value = {
             "study_name": "Case A",
@@ -274,8 +310,9 @@ class SimulationToolTests(unittest.TestCase):
         for face_ids in ([], [0], [-1], [True], [1.0], [1, 1], list(range(1, 102)), "1"):
             with self.subTest(face_ids=face_ids), self.assertRaises(ValueError):
                 server.add_simulation_restraint("Case", face_ids)
-        with self.assertRaises(ValueError):
-            server.add_simulation_restraint("Case", [1], "pinned")
+        for restraint_type in ("", "pinned", "reference", "immovable", "hinge_type", 1, None):
+            with self.subTest(restraint_type=restraint_type), self.assertRaises(ValueError):
+                server.add_simulation_restraint("Case", [1], restraint_type)
 
         for magnitude in (0, -1, float("nan"), float("inf"), 1e12 + 1, True):
             with self.subTest(magnitude=magnitude), self.assertRaises(ValueError):
@@ -346,6 +383,16 @@ class SimulationToolTests(unittest.TestCase):
         with self.assertRaises(server.SolidWorksError) as result_error:
             server.get_simulation_results("Case")
         self.assertEqual("SIMULATION_SOLVE_FAILED", result_error.exception.code)
+
+        call_sw.side_effect = server.SolidWorksError("SIMULATION_UNAVAILABLE", "Simulation 不可用")
+        with self.assertRaises(server.SolidWorksError) as restraint_error:
+            server.add_simulation_restraint("Case", [1], "roller")
+        self.assertEqual("SIMULATION_UNAVAILABLE", restraint_error.exception.code)
+
+        call_sw.side_effect = server.SolidWorksError("SIMULATION_SETUP_FAILED", "约束失败")
+        with self.assertRaises(server.SolidWorksError) as symmetric_error:
+            server.add_simulation_restraint("Case", [1], "symmetric")
+        self.assertEqual("SIMULATION_SETUP_FAILED", symmetric_error.exception.code)
 
         call_sw.side_effect = server.SolidWorksError("SIMULATION_UNAVAILABLE", "Simulation 不可用")
         with self.assertRaises(server.SolidWorksError) as pressure_error:

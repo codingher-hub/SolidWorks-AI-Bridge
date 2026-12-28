@@ -179,21 +179,17 @@ namespace SwAiAddin
         {
             return RunSimulationOperation(
                 ErrorCodes.SimulationSetupFailed,
-                "固定约束没有添加成功，请重新扫描面并检查静力学研究。",
+                "约束没有添加成功，请重新扫描面并检查静力学研究。",
                 500,
                 () =>
                 {
                     if (request == null)
                     {
-                        throw SimulationArgument("缺少固定约束参数。", "request is null.");
+                        throw SimulationArgument("缺少约束参数。", "request is null.");
                     }
 
                     var studyName = ValidateSimulationText(request.study_name, "study_name", 100);
-                    var restraintType = (request.restraint_type ?? "fixed").Trim().ToLowerInvariant();
-                    if (restraintType != "fixed")
-                    {
-                        throw SimulationArgument("restraint_type 只支持 fixed。", "restraint_type=" + request.restraint_type);
-                    }
+                    var restraintType = ResolveSimulationRestraintType(request.restraint_type);
 
                     var faceIds = ValidateSimulationFaceIds(request.face_ids);
                     var doc = RequirePartDocument();
@@ -212,16 +208,21 @@ namespace SwAiAddin
                     var restraintIndex = loadsManager.Count;
                     int errorCode = 0;
                     var restraint = loadsManager.AddRestraint(
-                        (int)swsRestraintType_e.swsRestraintTypeFixed,
+                        restraintType.Code,
                         faces,
                         null,
                         out errorCode);
                     if (errorCode != 0 || restraint == null)
                     {
+                        throw BuildSimulationRestraintFailure(restraintType, errorCode);
+                    }
+
+                    if (restraint.RestraintType != restraintType.Code)
+                    {
                         throw new ApiException(
                             ErrorCodes.SimulationSetupFailed,
-                            "SolidWorks Simulation 没有接受这组固定约束。",
-                            "AddRestraint error=" + errorCode,
+                            "约束类型回读不一致，请重新扫描面后重试。",
+                            "Requested restraint type=" + restraintType.Code + "; actual=" + restraint.RestraintType,
                             500);
                     }
 
@@ -229,7 +230,7 @@ namespace SwAiAddin
                     {
                         { "study_name", study.Name },
                         { "restraint_index", restraintIndex },
-                        { "restraint_type", "fixed" },
+                        { "restraint_type", restraintType.Name },
                         { "face_ids", faceIds },
                         { "applied", true }
                     };
@@ -649,6 +650,109 @@ namespace SwAiAddin
         {
             public string Name { get; set; }
             public int Code { get; set; }
+        }
+
+        private sealed class SimulationRestraintType
+        {
+            public string Name { get; set; }
+            public int Code { get; set; }
+        }
+
+        private static SimulationRestraintType ResolveSimulationRestraintType(string value)
+        {
+            var name = (value ?? "fixed").Trim().ToLowerInvariant();
+            switch (name)
+            {
+                case "fixed":
+                    return new SimulationRestraintType
+                    {
+                        Name = name,
+                        Code = (int)swsRestraintType_e.swsRestraintTypeFixed
+                    };
+                case "roller":
+                    return new SimulationRestraintType
+                    {
+                        Name = name,
+                        Code = (int)swsRestraintType_e.swsRestraintTypeRoller
+                    };
+                case "symmetric":
+                    return new SimulationRestraintType
+                    {
+                        Name = name,
+                        Code = (int)swsRestraintType_e.swsRestraintTypeSymmetric
+                    };
+                case "hinge":
+                    return new SimulationRestraintType
+                    {
+                        Name = name,
+                        Code = (int)swsRestraintType_e.swsRestraintTypeHinge
+                    };
+                default:
+                    throw SimulationArgument(
+                        "restraint_type 只支持 fixed、roller、symmetric、hinge。",
+                        "restraint_type=" + value);
+            }
+        }
+
+        private static ApiException BuildSimulationRestraintFailure(
+            SimulationRestraintType restraintType,
+            int errorCode)
+        {
+            if (errorCode == 2)
+            {
+                var message = restraintType.Name == "roller"
+                    ? "滚轮/滑动约束只能施加在平面面上，请重新扫描面后选择平面面。"
+                    : restraintType.Name == "symmetric"
+                        ? "对称约束只能施加在平面面上，请重新扫描面后选择平面面。"
+                        : "该约束只能施加在平面面上，请重新扫描面后选择平面面。";
+                return new ApiException(
+                    ErrorCodes.InvalidArgument,
+                    message,
+                    "AddRestraint error=" + errorCode,
+                    400);
+            }
+
+            if (errorCode == 3)
+            {
+                return new ApiException(
+                    ErrorCodes.InvalidArgument,
+                    "铰接约束只能施加在圆柱面上，请重新扫描面后选择圆柱面。",
+                    "AddRestraint error=" + errorCode,
+                    400);
+            }
+
+            if (errorCode == 1 || errorCode == 10)
+            {
+                return new ApiException(
+                    ErrorCodes.InvalidArgument,
+                    "没有可用于该约束的有效面，请重新扫描模型后重试。",
+                    "AddRestraint error=" + errorCode,
+                    400);
+            }
+
+            if (errorCode == 13)
+            {
+                return new ApiException(
+                    ErrorCodes.InvalidArgument,
+                    "约束类型不受支持，请使用 fixed、roller、symmetric 或 hinge。",
+                    "AddRestraint error=" + errorCode,
+                    400);
+            }
+
+            if (errorCode == 14)
+            {
+                return new ApiException(
+                    ErrorCodes.InvalidArgument,
+                    "当前几何无法施加该约束，请确认所选面类型和约束类型。",
+                    "AddRestraint error=" + errorCode,
+                    400);
+            }
+
+            return new ApiException(
+                ErrorCodes.SimulationSetupFailed,
+                "SolidWorks Simulation 没有接受这组约束。",
+                "AddRestraint error=" + errorCode,
+                500);
         }
 
         private static SimulationResultComponent ResolveSimulationStressComponent(string value)

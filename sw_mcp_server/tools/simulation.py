@@ -28,6 +28,12 @@ DISPLACEMENT_LABELS = {
     "uy": "Y 向位移",
     "uz": "Z 向位移",
 }
+RESTRAINT_LABELS = {
+    "fixed": "固定约束",
+    "roller": "滚轮/滑动约束",
+    "symmetric": "对称约束",
+    "hinge": "铰接约束",
+}
 
 
 def _required_text(value: Any, field: str, limit: int = 160) -> str:
@@ -123,15 +129,17 @@ def add_simulation_restraint(
     face_ids: list[int],
     restraint_type: str = "fixed",
 ) -> str:
-    """使用最近一次扫描得到的面编号，在研究中添加固定约束；目前仅支持 fixed。"""
+    """使用最近一次扫描得到的面编号添加约束；支持 fixed、roller、symmetric、hinge，其中 roller 和 symmetric 适用于平面面，hinge 适用于圆柱面。"""
     study = _required_text(study_name, "study_name")
-    selected = _choice(restraint_type, "restraint_type", {"fixed"})
+    selected = _choice(restraint_type, "restraint_type", set(RESTRAINT_LABELS))
     faces = _face_ids(face_ids)
     payload = {"study_name": study, "face_ids": faces, "restraint_type": selected}
-    _log(f"add_simulation_restraint study_name={study} face_count={len(faces)}")
+    _log(f"add_simulation_restraint study_name={study} face_count={len(faces)} restraint_type={selected}")
     data = bridge.call_sw("/add_simulation_restraint", payload, MODEL_TIMEOUT)
     face_text = "、".join(str(value) for value in data.get("face_ids", faces))
-    return f"已在研究“{data.get('study_name', study)}”中为面 {face_text} 添加固定约束。"
+    actual_type = data.get("restraint_type", selected)
+    label = RESTRAINT_LABELS.get(actual_type, actual_type)
+    return f"已在研究“{data.get('study_name', study)}”中为面 {face_text} 添加{label}。"
 
 
 @mcp.tool()
